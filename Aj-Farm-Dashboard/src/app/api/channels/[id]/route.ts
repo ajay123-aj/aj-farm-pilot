@@ -1,17 +1,19 @@
 import { getSession } from "@/lib/session";
 import { sendChannelCommand, sendChannelConfig } from "@/lib/mqtt";
-import { CHANNEL_COUNT, cleanName, validateConfig } from "@/lib/channels";
-import type { ChannelMode, ScheduleWindow } from "@/lib/types";
+import { CHANNEL_COUNT, cleanName, normalizeRule, validateConfig } from "@/lib/channels";
+import type { ChannelMode, ScheduleRule } from "@/lib/types";
 
 type Body =
   | { action: "set"; state: string }
-  | { action: "config"; mode: ChannelMode; name: string; windows: ScheduleWindow[] };
+  | { action: "config"; mode: ChannelMode; name: string; rules: ScheduleRule[] };
 
 /**
  * POST /api/channels/2
- *   { "action": "set", "state": "ON" }                                   manual on/off
- *   { "action": "config", "mode": "schedule", "name": "Pump",
- *     "windows": [{ "on": "06:00", "off": "06:30", "days": 127 }] }      mode + schedule
+ *   { "action": "set", "state": "ON" }                                     manual on/off
+ *   { "action": "config", "mode": "schedule", "name": "Pump", "rules": [
+ *       { "type": "daily", "on": "06:00", "off": "06:30", "days": 127, "from": "2026-12-01" },
+ *       { "type": "once",  "start": "2026-12-05T14:00:00", "end": "2026-12-05T16:00:00" },
+ *       { "type": "cycle", "start": "2026-12-01T06:00:00", "every": 7200, "for": 600 } ] }
  */
 export async function POST(req: Request, ctx: RouteContext<"/api/channels/[id]">) {
   if (!(await getSession())) {
@@ -37,10 +39,11 @@ export async function POST(req: Request, ctx: RouteContext<"/api/channels/[id]">
     }
 
     if (body.action === "config") {
+      if (!Array.isArray(body.rules)) return Response.json({ error: "rules must be a list" }, { status: 400 });
       const cfg = {
         mode: body.mode,
         name: cleanName(String(body.name ?? ""), id),
-        windows: (body.windows ?? []).map((w) => ({ on: String(w.on), off: String(w.off), days: Number(w.days) })),
+        rules: body.rules.map((r) => normalizeRule(r)),
       };
       const err = validateConfig(cfg);
       if (err) return Response.json({ error: err }, { status: 400 });

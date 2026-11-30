@@ -1,7 +1,7 @@
 #pragma once
 
 // ================== Device ==================
-#define FIRMWARE_VERSION       "1.3.0"
+#define FIRMWARE_VERSION       "1.4.0"
 #define DEVICE_NAME            "AJ Farm Pilot"
 
 // ================== WiFi ==================
@@ -17,7 +17,7 @@
 #define MQTT_PASSWORD          ""
 #define MQTT_CLIENT_PREFIX     "aj-farm-pilot-"
 #define MQTT_RETRY_INTERVAL_MS 5000UL
-#define MQTT_BUFFER_SIZE       2048      // info JSON with 3 channels + schedules is ~1.5 KB
+#define MQTT_BUFFER_SIZE       4096      // info JSON with 3 slots x 6 rules is up to ~3 KB
 
 // Topics (dashboard uses the same ones - keep in sync with its MQTT_TOPIC_BASE in .env)
 #define MQTT_TOPIC_BASE        "aj-farm-pilot"
@@ -31,7 +31,7 @@
 // ================== Control LED slots (channels) ==================
 #define CHANNEL_COUNT          3
 #define CHANNEL_PINS           { 23, 25, 26 }   // slot 1, 2, 3
-#define CHANNEL_MAX_WINDOWS    4                // on/off time windows per slot
+#define CHANNEL_MAX_RULES      6                // schedule rules per slot (daily, one-time, repeat)
 
 // ================== Time (needed for schedules) ==================
 #define TIME_ZONE              "IST-5:30"       // POSIX TZ; India = UTC+5:30

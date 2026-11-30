@@ -192,7 +192,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
 
             {!info && broker.connected && (
               <p className="mt-5 rounded-lg bg-surface-2 px-4 py-3 text-sm text-mute">
-                No report from the board yet. Flash firmware 1.3 to the ESP32 and make sure it uses the same broker and topic base
+                No report from the board yet. Flash firmware 1.4 to the ESP32 and make sure it uses the same broker and topic base
                 (<code className="font-mono">{snap.topics.info}</code>).
               </p>
             )}

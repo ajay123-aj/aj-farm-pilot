@@ -7,12 +7,19 @@
  * The 3 control LED slots.
  *
  *  Manual mode   : output follows ON/OFF commands from the dashboard.
- *  Schedule mode : output follows the on/off time windows (needs internet time).
+ *  Schedule mode : output is ON while any schedule rule is active (needs internet time).
  *
- *  Config payload (MQTT <base>/ch/<n>/config), any keys in any order, ';' separated:
+ *  Config payload (MQTT <base>/ch/<n>/config), ';' separated, any order:
  *    mode=manual|schedule
  *    name=Water pump
- *    windows=06:00-06:30/127,18:00-18:20/62     (HH:MM-HH:MM/days; empty = no windows)
+ *    rules=<rule>,<rule>,...        (empty = no rules, max CHANNEL_MAX_RULES)
+ *
+ *  Rules ('|' separated fields, local time):
+ *    d|06:00|06:30|127|2026-12-01|2026-12-31    daily on/off on weekdays (days bitmask),
+ *                                               optional from/to date (leave empty)
+ *    o|2026-12-05T14:00:00|2026-12-05T16:30:00  one time: on at start, off at end
+ *    c|2026-12-01T06:00:00|7200|600|            repeat: from start, every 7200 s stay on
+ *                                               600 s, optional until date-time
  *  days bitmask: 1=Sun 2=Mon 4=Tue 8=Wed 16=Thu 32=Fri 64=Sat (127 = every day)
  *
  *  Settings and the manual state are saved in flash and survive a reboot.
@@ -30,15 +37,18 @@ public:
   void onChange(ChangeHandler h) { _onChange = h; }
   uint8_t count() const { return CHANNEL_COUNT; }
   const Channel& get(uint8_t index) const { return _ch[index]; }
-  int onCount() const;
   String toJson() const;                                 // JSON array for the info message
 
 private:
   Channel* find(uint8_t id);
   void write(Channel& c, bool on, const char* why);
-  bool scheduleWants(const Channel& c, const struct tm& t) const;
+  bool scheduleWants(const Channel& c, time_t now) const;
+  bool parseConfig(const String& payload, Channel& c, String& err) const;
+  bool parseRules(const String& list, Channel& c, String& err) const;
+  bool parseRule(const String& item, ScheduleRule& r, String& err) const;
+  bool parseLegacyWindows(const String& list, Channel& c) const;   // v1.3 saved format
   String serialize(const Channel& c) const;
-  bool parseWindows(const String& list, Channel& c, String& err);
+  String ruleToWire(const ScheduleRule& r) const;
   void save(const Channel& c);
   void load(Channel& c);
 

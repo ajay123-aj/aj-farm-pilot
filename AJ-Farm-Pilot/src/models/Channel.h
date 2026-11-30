@@ -1,16 +1,32 @@
 #pragma once
 #include <Arduino.h>
+#include <time.h>
 #include "../config/Config.h"
 
 enum class ChannelMode : uint8_t { Manual, Schedule };
+enum class RuleType : uint8_t { Daily, Once, Cycle };
 
-// One on/off time window. Times are minutes since midnight (0-1439).
-// days: bit 0 = Sunday ... bit 6 = Saturday (127 = every day).
-// If off < on the window runs past midnight (e.g. 22:00 -> 02:00).
-struct ScheduleWindow {
-  uint16_t onMin;
-  uint16_t offMin;
-  uint8_t days;
+/*
+ * One schedule rule. A slot is ON while ANY of its rules is active.
+ *
+ *  Daily : on at onMin, off at offMin (minutes since midnight) on the chosen weekdays,
+ *          optionally only between fromDate and toDate (YYYYMMDD, 0 = no limit).
+ *          days: bit 0 = Sunday ... bit 6 = Saturday. off < on runs past midnight.
+ *  Once  : on from `start` until `end` (a specific date and time).
+ *  Cycle : starting at `start`, every `period` seconds turn on for `onSec` seconds,
+ *          until `end` (0 = forever).
+ */
+struct ScheduleRule {
+  RuleType type = RuleType::Daily;
+  uint16_t onMin = 0;
+  uint16_t offMin = 0;
+  uint8_t  days = 127;
+  uint32_t fromDate = 0;
+  uint32_t toDate = 0;
+  time_t   start = 0;
+  time_t   end = 0;
+  uint32_t period = 0;
+  uint32_t onSec = 0;
 };
 
 struct Channel {
@@ -20,6 +36,6 @@ struct Channel {
   ChannelMode mode = ChannelMode::Manual;
   bool on = false;          // current output state
   bool manualOn = false;    // state to use in manual mode (saved)
-  ScheduleWindow windows[CHANNEL_MAX_WINDOWS];
-  uint8_t windowCount = 0;
+  ScheduleRule rules[CHANNEL_MAX_RULES];
+  uint8_t ruleCount = 0;
 };

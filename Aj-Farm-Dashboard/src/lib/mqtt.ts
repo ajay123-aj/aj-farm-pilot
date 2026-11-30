@@ -2,7 +2,8 @@ import "server-only";
 import { EventEmitter } from "node:events";
 import mqtt, { type MqttClient } from "mqtt";
 import { env, topics } from "./env";
-import type { ChannelMode, DeviceInfo, OnOff, ScheduleWindow, Snapshot } from "./types";
+import type { ChannelMode, DeviceInfo, OnOff, ScheduleRule, Snapshot } from "./types";
+import { ruleToWire } from "./channels";
 
 /**
  * One MQTT connection for the whole Next.js server process.
@@ -122,11 +123,11 @@ export function sendChannelCommand(id: number, cmd: OnOff | "TOGGLE"): Promise<v
   return publish(topics.channelSet(id), cmd);
 }
 
-/** Mode, name and schedule for one slot, in the board's "key=value;..." format. */
+/** Mode, name and schedule rules for one slot, in the board's "key=value;..." format. */
 export function sendChannelConfig(
   id: number,
-  cfg: { mode: ChannelMode; name: string; windows: ScheduleWindow[] },
+  cfg: { mode: ChannelMode; name: string; rules: ScheduleRule[] },
 ): Promise<void> {
-  const windows = cfg.windows.map((w) => `${w.on}-${w.off}/${w.days}`).join(",");
-  return publish(topics.channelConfig(id), `mode=${cfg.mode};name=${cfg.name};windows=${windows}`);
+  const rules = cfg.rules.map(ruleToWire).join(",");
+  return publish(topics.channelConfig(id), `mode=${cfg.mode};name=${cfg.name};rules=${rules}`);
 }

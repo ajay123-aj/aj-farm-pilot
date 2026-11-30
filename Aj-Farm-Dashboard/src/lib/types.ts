@@ -1,8 +1,17 @@
 export type OnOff = "ON" | "OFF";
 export type ChannelMode = "manual" | "schedule";
 
-/** days: bit 0 = Sunday ... bit 6 = Saturday (127 = every day) */
-export type ScheduleWindow = { on: string; off: string; days: number };
+/**
+ * Schedule rules (times are the board's local time, IST).
+ *  daily : on/off every chosen weekday; days bit 0 = Sunday ... bit 6 = Saturday (127 = every day);
+ *          optional from/to date "YYYY-MM-DD".
+ *  once  : on at start, off at end ("YYYY-MM-DDTHH:MM:SS").
+ *  cycle : from start, every `every` seconds stay on for `for` seconds, optionally until a date-time.
+ */
+export type DailyRule = { type: "daily"; on: string; off: string; days: number; from?: string; to?: string };
+export type OnceRule = { type: "once"; start: string; end: string };
+export type CycleRule = { type: "cycle"; start: string; every: number; for: number; until?: string };
+export type ScheduleRule = DailyRule | OnceRule | CycleRule;
 
 export type Channel = {
   id: number;
@@ -10,10 +19,10 @@ export type Channel = {
   name: string;
   state: OnOff;
   mode: ChannelMode;
-  windows: ScheduleWindow[];
+  rules: ScheduleRule[];
 };
 
-// Shape of the JSON the ESP32 publishes on <base>/info (firmware 1.3+)
+// Shape of the JSON the ESP32 publishes on <base>/info (firmware 1.4+)
 export type DeviceInfo = {
   device: {
     name: string;

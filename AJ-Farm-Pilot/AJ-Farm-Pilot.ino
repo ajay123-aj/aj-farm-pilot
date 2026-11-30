@@ -10,7 +10,7 @@
  *    <base>/status          board -> "online"/"offline"                    (retained, last will)
  *    <base>/info            board -> JSON device/WiFi/MQTT/battery/time/channels (retained, every 10 s)
  *    <base>/ch/<n>/set      dashboard -> "ON"/"OFF"/"TOGGLE"   (slot must be in manual mode)
- *    <base>/ch/<n>/config   dashboard -> "mode=schedule;name=Pump;windows=06:00-06:30/127"
+ *    <base>/ch/<n>/config   dashboard -> "mode=schedule;name=Pump;rules=d|06:00|06:30|127||" (see ChannelService.h)
  *    <base>/ch/<n>/state    board -> "ON"/"OFF"                            (retained)
  *
  *  Required library: "PubSubClient" by Nick O'Leary (Library Manager).
@@ -72,6 +72,8 @@ void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
   LOG("MAIN", "%s v%s starting...", DEVICE_NAME, FIRMWARE_VERSION);
+
+  TimeService::setZone();  // before channels.begin(): saved date/time rules need the time zone
 
   wifiLed.begin();
   mqttLed.begin();
