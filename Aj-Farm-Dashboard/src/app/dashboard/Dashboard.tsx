@@ -1,30 +1,42 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { LedState, Snapshot } from "@/lib/types";
+import type { Channel, OnOff, Snapshot } from "@/lib/types";
 import { logout } from "../login/actions";
 import { ago, bytes, duration, signal } from "./format";
+import { Banner, Bars, BoardLed, Card, CardHead, Dot, Empty, Leaf, Pill, Rows, Stat, toneColor, type Tone } from "./ui";
+import { ChannelsPanel, ChannelsSummary, configMatches, type ConfigPayload, type SlotStatus } from "./Channels";
 
 const STALE_MS = 35_000;      // board reports every 10 s; 3+ missed reports = stale
-const CMD_TIMEOUT_MS = 5_000; // how long to wait for the board to confirm an LED change
+const CMD_TIMEOUT_MS = 6_000; // how long to wait for the board to confirm a change
 
-type Tone = "ok" | "warn" | "bad" | "idle";
+type Waiting = { expect: (ch: Channel) => boolean; timer: ReturnType<typeof setTimeout> };
+
+/** "2026-12-01 14:05:09" from the board, moved forward by the time since that report. */
+function boardTime(local: string | undefined, infoAt: number | null, now: number): Date | null {
+  const m = local?.match(/^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)$/);
+  if (!m || !infoAt) return null;
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  return new Date(d.getTime() + Math.max(0, now - infoAt));
+}
 
 export function Dashboard({ user, initial }: { user: string; initial: Snapshot }) {
   const [snap, setSnap] = useState<Snapshot>(initial);
   const [live, setLive] = useState<"connecting" | "live" | "lost">("connecting");
   const [now, setNow] = useState(() => initial.serverTime);
-  const [pending, setPending] = useState<LedState | null>(null);
-  const [cmdError, setCmdError] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRef = useRef<LedState | null>(null);
+  const [slotStatus, setSlotStatus] = useState<Record<number, SlotStatus>>({});
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [selected, setSelected] = useState<number | null>(null);
+  const waiting = useRef(new Map<number, Waiting>());
   const router = useRouter();
 
-  const clearPending = () => {
-    pendingRef.current = null;
-    setPending(null);
-    if (timer.current) clearTimeout(timer.current);
+  const setStatus = (id: number, s: SlotStatus) => setSlotStatus((prev) => ({ ...prev, [id]: s }));
+  const finish = (id: number, error: string | null) => {
+    const w = waiting.current.get(id);
+    if (w) clearTimeout(w.timer);
+    waiting.current.delete(id);
+    setStatus(id, { pending: null, error });
   };
 
   // Live updates from the server (Server-Sent Events)
@@ -35,8 +47,15 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
       const next = JSON.parse(e.data) as Snapshot;
       setSnap(next);
       setLive("live");
-      // The board confirmed the state we asked for
-      if (pendingRef.current && next.device.led === pendingRef.current) clearPending();
+      // Clear any slot whose requested change the board has now confirmed
+      for (const ch of next.device.info?.channels ?? []) {
+        const w = waiting.current.get(ch.id);
+        if (w && w.expect(ch)) {
+          clearTimeout(w.timer);
+          waiting.current.delete(ch.id);
+          setSlotStatus((prev) => ({ ...prev, [ch.id]: { pending: null, error: null } }));
+        }
+      }
     };
     es.onerror = () => setLive("lost"); // EventSource retries on its own
     return () => es.close();
@@ -46,6 +65,45 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  async function send(id: number, body: object, label: string, expect: (ch: Channel) => boolean) {
+    const old = waiting.current.get(id);
+    if (old) clearTimeout(old.timer);
+    const timer = setTimeout(() => finish(id, "The board did not confirm the change. Check that it is online."), CMD_TIMEOUT_MS);
+    waiting.current.set(id, { expect, timer });
+    setStatus(id, { pending: label, error: null });
+
+    try {
+      const res = await fetch(`/api/channels/${id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.status === 401) {
+        finish(id, null);
+        router.push("/login?next=/dashboard");
+        return;
+      }
+      if (!res.ok) {
+        const { error } = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(error || `Request failed (${res.status})`);
+      }
+    } catch (e) {
+      finish(id, (e as Error).message);
+    }
+  }
+
+  const onManual = (id: number, state: OnOff) =>
+    send(id, { action: "set", state }, state === "ON" ? "Turning on…" : "Turning off…", (ch) => ch.state === state);
+
+  const onConfig = (id: number, cfg: ConfigPayload) =>
+    send(id, { action: "config", ...cfg }, "Saving…", (ch) => configMatches(ch, cfg));
+
+  const openSlot = (id: number) => {
+    setPanelOpen(true);
+    setSelected(id);
+    requestAnimationFrame(() => document.getElementById("slots")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
 
   const { broker, device } = snap;
   const info = device.info;
@@ -58,43 +116,12 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
       ? fresh ? "Online" : "Online, no recent data"
       : device.status === "offline" ? "Offline" : "Waiting for board";
 
-  const canControl = broker.connected && online;
-
-  const sendLed = useCallback(async (state: LedState) => {
-    setCmdError(null);
-    setPending(state);
-    pendingRef.current = state;
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      pendingRef.current = null;
-      setPending(null);
-      setCmdError("The board did not confirm the change. Check that it is online.");
-    }, CMD_TIMEOUT_MS);
-
-    try {
-      const res = await fetch("/api/led", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state }),
-      });
-      if (res.status === 401) {
-        clearPending();
-        router.push("/login?next=/dashboard");
-        return;
-      }
-      if (!res.ok) {
-        const { error } = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(error || `Request failed (${res.status})`);
-      }
-    } catch (e) {
-      clearPending();
-      setCmdError((e as Error).message);
-    }
-  }, [router]);
-
-  const ledOn = device.led === "ON";
   const sig = info ? signal(info.wifi.rssi) : null;
   const sinceInfo = device.infoAt ? (now - device.infoAt) / 1000 : 0;
+  const bat = info?.battery;
+  const channels = info?.channels;
+  const onCount = channels?.filter((c) => c.state === "ON").length ?? 0;
+  const bNow = boardTime(info?.time?.local, device.infoAt, now);
 
   return (
     <div className="flex-1">
@@ -106,9 +133,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
             AJ Farm Dashboard
           </div>
           <div className="order-3 flex w-full flex-wrap items-center gap-2 sm:order-none sm:ml-4 sm:w-auto">
-            <Pill tone={broker.connected ? "ok" : "bad"}>
-              Broker {broker.connected ? "connected" : "disconnected"}
-            </Pill>
+            <Pill tone={broker.connected ? "ok" : "bad"}>Broker {broker.connected ? "connected" : "disconnected"}</Pill>
             <Pill tone={live === "live" ? "ok" : live === "lost" ? "warn" : "idle"}>
               {live === "live" ? "Live" : live === "lost" ? "Reconnecting…" : "Connecting…"}
             </Pill>
@@ -129,10 +154,15 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
             {broker.error ? <> ({broker.error})</> : null}. Check that the broker is running and that <code className="font-mono">MQTT_URL</code> in <code className="font-mono">.env.local</code> is right. Retrying every 3 s.
           </Banner>
         )}
+        {online && bat?.present && bat.low && (
+          <Banner tone="warn">
+            Battery is low: <b>{bat.percent}%</b> ({bat.voltage.toFixed(2)} V). Replace or recharge it soon, or the board will start restarting.
+          </Banner>
+        )}
 
-        {/* Top row: device status + LED control */}
-        <div className="grid gap-5 lg:grid-cols-3">
-          <Card className="lg:col-span-2">
+        {/* Top row: device status + battery + control LEDs */}
+        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
+          <Card className="md:col-span-2">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <p className="text-sm text-mute">{info?.device.name ?? "AJ Farm Pilot"}</p>
@@ -149,60 +179,44 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
                 <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-right">
                   <Stat label="Uptime" value={duration(info.device.uptimeSec + (fresh ? sinceInfo : 0))} />
                   <Stat label="Signal" value={`${info.wifi.rssi} dBm`} />
+                  <Stat label="Battery" value={bat ? (bat.present ? `${bat.percent}%` : "USB") : "—"} />
                 </div>
               )}
             </div>
 
-            {/* The three LEDs on the board */}
             <div className="mt-6 grid gap-3 sm:grid-cols-3">
-              <BoardLed pin={18} name="WiFi LED" on={online} note={online ? "WiFi connected" : "Unknown / off"} color="var(--ok)" />
-              <BoardLed pin={19} name="MQTT LED" on={online} note={online ? "MQTT connected" : "Unknown / off"} color="#3b82f6" />
-              <BoardLed pin={info?.led.pin ?? 23} name="Control LED" on={ledOn && online} note={device.led ? `Board says ${device.led}` : "No state yet"} color="var(--bulb)" />
+              <BoardLed pin="GPIO 18" name="WiFi LED" on={online} note={online ? "WiFi connected" : "Unknown / off"} color="var(--ok)" />
+              <BoardLed pin="GPIO 19" name="MQTT LED" on={online} note={online ? "MQTT connected" : "Unknown / off"} color="#3b82f6" />
+              <BoardLed pin="3 slots" name="Control LEDs" on={online && onCount > 0} note={channels ? `${onCount} of ${channels.length} on` : "No data yet"} color="var(--bulb)" />
             </div>
 
             {!info && broker.connected && (
               <p className="mt-5 rounded-lg bg-surface-2 px-4 py-3 text-sm text-mute">
-                No report from the board yet. Flash firmware 1.1 to the ESP32 and make sure it uses the same broker and topic base
+                No report from the board yet. Flash firmware 1.3 to the ESP32 and make sure it uses the same broker and topic base
                 (<code className="font-mono">{snap.topics.info}</code>).
               </p>
             )}
           </Card>
 
-          {/* LED control */}
-          <Card className="flex flex-col">
-            <div className="flex items-center justify-between">
-              <h2 className="font-semibold">Control LED</h2>
-              <span className="text-sm text-mute">GPIO {info?.led.pin ?? 23}</span>
-            </div>
+          <BatteryCard info={info} online={online} />
 
-            <div className="my-4 flex flex-1 items-center justify-center">
-              <Bulb on={ledOn && online} />
-            </div>
-
-            <p className="text-center text-2xl font-semibold">
-              {pending ? `Turning ${pending.toLowerCase()}…` : device.led ? (ledOn ? "On" : "Off") : "Unknown"}
-            </p>
-
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              <button
-                onClick={() => sendLed("ON")}
-                disabled={!canControl || pending !== null || ledOn}
-                className="h-12 rounded-lg bg-brand font-medium text-brand-ink transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Turn on
-              </button>
-              <button
-                onClick={() => sendLed("OFF")}
-                disabled={!canControl || pending !== null || device.led === "OFF"}
-                className="h-12 rounded-lg border border-line bg-surface font-medium transition hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Turn off
-              </button>
-            </div>
-            {!canControl && <p className="mt-3 text-center text-sm text-mute">Control is available when the board is online.</p>}
-            {cmdError && <p role="alert" className="mt-3 text-center text-sm text-bad">{cmdError}</p>}
-          </Card>
+          <ChannelsSummary channels={channels} online={online} open={panelOpen} onOpen={openSlot} />
         </div>
+
+        {/* Control LED slots: manual + schedule */}
+        {panelOpen && channels && channels.length > 0 && (
+          <ChannelsPanel
+            channels={channels}
+            online={online}
+            selected={selected}
+            boardNow={bNow}
+            timeSynced={!!info?.time?.synced}
+            status={slotStatus}
+            onClose={() => { setPanelOpen(false); setSelected(null); }}
+            onManual={onManual}
+            onConfig={onConfig}
+          />
+        )}
 
         {/* Details */}
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
@@ -257,6 +271,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
                 ["Firmware", info.device.firmware],
                 ["Free memory", bytes(info.device.freeHeap)],
                 ["Uptime", duration(info.device.uptimeSec + (fresh ? sinceInfo : 0))],
+                ["Board clock", info.time?.synced && bNow ? `${bNow.toLocaleString("en-IN", { hour12: false })} (${info.time.tz})` : "Not set"],
                 ["Device ID", info.device.id],
               ]} />
             ) : <Empty />}
@@ -264,8 +279,8 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
             <Rows rows={[
               ["Status", snap.topics.status],
               ["Info", snap.topics.info],
-              ["LED command", snap.topics.ledSet],
-              ["LED state", snap.topics.ledState],
+              ["Slot command", snap.topics.channelSet],
+              ["Slot config", snap.topics.channelConfig],
             ]} />
           </Card>
         </div>
@@ -274,130 +289,56 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
   );
 }
 
-/* ---------- small building blocks ---------- */
+/* ---------- battery ---------- */
 
-function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <section className={`rounded-2xl border border-line bg-surface p-5 sm:p-6 ${className}`}>{children}</section>;
-}
+function BatteryCard({ info, online }: { info: Snapshot["device"]["info"]; online: boolean }) {
+  const bat = info?.battery;
+  const pct = bat?.present ? Math.max(0, Math.min(100, bat.percent)) : 0;
+  const tone: Tone = !bat || !bat.present || !online ? "idle" : pct <= 20 ? "bad" : pct <= 50 ? "warn" : "ok";
+  const label = !info
+    ? "Waiting for board"
+    : !bat
+      ? "Needs firmware 1.2+"
+      : !bat.present
+        ? "No battery (USB power)"
+        : pct <= 20 ? "Low, replace soon" : pct <= 50 ? "Half" : "Good";
 
-function CardHead({ title, right }: { title: string; right?: ReactNode }) {
   return (
-    <div className="mb-4 flex items-center justify-between gap-3">
-      <h2 className="text-lg font-semibold">{title}</h2>
-      {right}
-    </div>
-  );
-}
-
-function Rows({ rows }: { rows: [string, string][] }) {
-  return (
-    <dl className="divide-y divide-line text-sm">
-      {rows.map(([k, v]) => (
-        <div key={k} className="flex items-baseline justify-between gap-4 py-2">
-          <dt className="shrink-0 text-mute">{k}</dt>
-          <dd className="min-w-0 break-all text-right font-mono">{v || "—"}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <>
-      <span className="text-sm text-mute">{label}</span>
-      <span className="font-semibold tabular-nums">{value}</span>
-    </>
-  );
-}
-
-function Empty() {
-  return <p className="rounded-lg bg-surface-2 px-4 py-6 text-center text-sm text-mute">Waiting for the board to report…</p>;
-}
-
-const toneColor: Record<Tone, string> = { ok: "var(--ok)", warn: "var(--warn)", bad: "var(--bad)", idle: "var(--mute)" };
-
-function Dot({ tone, big }: { tone: Tone; big?: boolean }) {
-  return (
-    <span
-      className={`inline-block shrink-0 rounded-full ${big ? "h-4 w-4" : "h-2 w-2"} ${tone === "ok" ? "pulse-dot" : ""}`}
-      style={{ background: toneColor[tone] }}
-    />
-  );
-}
-
-function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
-  return (
-    <span className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 text-sm">
-      <Dot tone={tone} /> {children}
-    </span>
-  );
-}
-
-function Banner({ tone, children }: { tone: "bad" | "warn"; children: ReactNode }) {
-  const c = tone === "bad" ? "border-bad/30 bg-bad/10" : "border-warn/30 bg-warn/10";
-  return <div role="status" className={`rounded-xl border px-4 py-3 text-sm ${c}`}>{children}</div>;
-}
-
-function BoardLed({ pin, name, on, note, color }: { pin: number; name: string; on: boolean; note: string; color: string }) {
-  return (
-    <div className="flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3">
-      <span
-        className="h-5 w-5 shrink-0 rounded-full border-2 transition"
-        style={{
-          borderColor: color,
-          background: on ? color : "transparent",
-          boxShadow: on ? `0 0 14px ${color}` : "none",
-        }}
-      />
-      <div className="min-w-0">
-        <p className="font-medium">{name} <span className="text-mute">· GPIO {pin}</span></p>
-        <p className="truncate text-sm text-mute">{note}</p>
+    <Card className="flex flex-col">
+      <div className="flex items-center justify-between">
+        <h2 className="font-semibold">Battery</h2>
+        <span className="text-sm text-mute">{bat ? `GPIO ${bat.pin}` : "9V"}</span>
       </div>
-    </div>
+
+      <div className="my-4 flex flex-1 items-center justify-center">
+        <BatteryIcon pct={pct} color={toneColor[tone]} empty={!bat?.present} />
+      </div>
+
+      <p className="text-center text-4xl font-semibold tabular-nums" style={{ color: bat?.present ? toneColor[tone] : undefined }}>
+        {bat?.present ? `${pct}%` : "—"}
+      </p>
+      <p className="mt-1 text-center text-mute">
+        {bat?.present ? `${bat.voltage.toFixed(2)} V · ` : ""}{label}
+      </p>
+      {bat?.present && (
+        <p className="mt-3 text-center text-xs text-mute">Estimated from voltage. Full ≈ 9.5 V, empty ≈ 7.0 V.</p>
+      )}
+    </Card>
   );
 }
 
-function Bars({ n, tone }: { n: number; tone: "ok" | "warn" | "bad" }) {
+function BatteryIcon({ pct, color, empty }: { pct: number; color: string; empty: boolean }) {
+  const inner = 136; // usable height inside the case
+  const h = Math.round((inner * pct) / 100);
   return (
-    <div className="flex h-10 items-end gap-1" aria-label={`${n} of 4 bars`}>
-      {[1, 2, 3, 4].map((i) => (
-        <span
-          key={i}
-          className="w-2.5 rounded-sm"
-          style={{ height: `${i * 25}%`, background: i <= n ? toneColor[tone] : "var(--line)" }}
-        />
+    <svg width="90" height="170" viewBox="0 0 90 170" role="img" aria-label={empty ? "No battery" : `${pct}% charged`}>
+      <rect x="30" y="2" width="30" height="12" rx="3" fill="var(--line)" />
+      <rect x="6" y="12" width="78" height="154" rx="12" fill="none" stroke="var(--line)" strokeWidth="4" />
+      <rect x="15" y={21 + (inner - h)} width="60" height={h} rx="6" fill={color} style={{ transition: "all .5s" }} />
+      {[1, 2, 3].map((i) => (
+        <line key={i} x1="15" x2="75" y1={21 + (inner * i) / 4} y2={21 + (inner * i) / 4} stroke="var(--surface)" strokeWidth="3" />
       ))}
-    </div>
-  );
-}
-
-function Bulb({ on }: { on: boolean }) {
-  return (
-    <svg width="140" height="170" viewBox="0 0 140 170" aria-hidden>
-      <defs>
-        <radialGradient id="glow" cx="50%" cy="45%" r="50%">
-          <stop offset="0" stopColor="var(--bulb)" stopOpacity=".55" />
-          <stop offset="1" stopColor="var(--bulb)" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <circle cx="70" cy="62" r="68" fill="url(#glow)" style={{ opacity: on ? 1 : 0, transition: "opacity .3s" }} />
-      {/* 5 mm LED: dome + rim + two legs (long anode, short cathode) */}
-      <path d="M40 70a30 30 0 0 1 60 0v40H40Z" fill={on ? "var(--bulb)" : "var(--surface-2)"} stroke={on ? "var(--warn)" : "var(--line)"} strokeWidth="3" style={{ transition: "fill .3s" }} />
-      <path d="M52 62a18 18 0 0 1 14-14" stroke="#fff" strokeWidth="4" strokeLinecap="round" opacity=".6" fill="none" />
-      <rect x="34" y="108" width="72" height="10" rx="2" fill={on ? "var(--warn)" : "var(--line)"} />
-      <rect x="54" y="118" width="5" height="48" fill="var(--mute)" />
-      <rect x="81" y="118" width="5" height="38" fill="var(--mute)" />
-    </svg>
-  );
-}
-
-function Leaf() {
-  return (
-    <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden>
-      <path d="M16 29V14" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
-      <path d="M16 18c0-6 4-10 11-10 0 7-4 11-11 10Z" fill="currentColor" />
-      <path d="M16 22c0-5-3-8-9-8 0 6 3 9 9 8Z" fill="currentColor" opacity=".7" />
+      {empty && <path d="M30 70h30M45 55l-12 30h24l-12 30" stroke="var(--mute)" strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" />}
     </svg>
   );
 }

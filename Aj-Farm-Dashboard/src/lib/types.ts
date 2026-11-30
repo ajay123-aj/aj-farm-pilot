@@ -1,4 +1,19 @@
-// Shape of the JSON the ESP32 publishes on <base>/info
+export type OnOff = "ON" | "OFF";
+export type ChannelMode = "manual" | "schedule";
+
+/** days: bit 0 = Sunday ... bit 6 = Saturday (127 = every day) */
+export type ScheduleWindow = { on: string; off: string; days: number };
+
+export type Channel = {
+  id: number;
+  pin: number;
+  name: string;
+  state: OnOff;
+  mode: ChannelMode;
+  windows: ScheduleWindow[];
+};
+
+// Shape of the JSON the ESP32 publishes on <base>/info (firmware 1.3+)
 export type DeviceInfo = {
   device: {
     name: string;
@@ -27,12 +42,17 @@ export type DeviceInfo = {
     clientId: string;
     connectedSec: number;
     connectCount: number;
-    topics: { status: string; info: string; ledSet: string; ledState: string };
   };
-  led: { pin: number; state: "ON" | "OFF" };
+  battery?: {
+    present: boolean;
+    voltage: number;
+    percent: number;
+    low: boolean;
+    pin: number;
+  };
+  time?: { synced: boolean; local: string; tz: string };
+  channels?: Channel[];
 };
-
-export type LedState = "ON" | "OFF";
 
 // What the dashboard server streams to the browser
 export type Snapshot = {
@@ -47,9 +67,7 @@ export type Snapshot = {
     statusAt: number | null;
     info: DeviceInfo | null;
     infoAt: number | null;
-    led: LedState | null;
-    ledAt: number | null;
   };
-  topics: { status: string; info: string; ledSet: string; ledState: string };
+  topics: { status: string; info: string; channelSet: string; channelConfig: string };
   serverTime: number;
 };

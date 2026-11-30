@@ -13,7 +13,7 @@ void MqttManager::begin() {
   // Unique client id from chip MAC
   uint64_t mac = ESP.getEfuseMac();
   char id[13];
-  snprintf(id, sizeof(id), "%04X%08X", (uint16_t)(mac >> 32), (uint32_t)mac);
+  snprintf(id, sizeof(id), "%04X%08lX", (unsigned)(uint16_t)(mac >> 32), (unsigned long)(uint32_t)mac);
   _clientId = String(MQTT_CLIENT_PREFIX) + id;
 
   _client.setServer(_host, _port);

@@ -1,21 +1,26 @@
 /*
  * AJ Farm Pilot - ESP32
  *
- *  GPIO 18 LED : ON when WiFi connected, OFF when disconnected
- *  GPIO 19 LED : ON when MQTT connected, OFF when disconnected
- *  GPIO 23 LED : controlled from AJ Farm Dashboard over MQTT
+ *  GPIO 18      : LED ON when WiFi connected
+ *  GPIO 19      : LED ON when MQTT connected
+ *  GPIO 23/25/26: control LED slots 1/2/3 - manual or scheduled from AJ Farm Dashboard
+ *  GPIO 34      : battery voltage (9V through 100k/33k divider)
  *
- *  MQTT topics (see src/config/Config.h):
- *    aj-farm-pilot/status     board -> "online"/"offline"   (retained, last will)
- *    aj-farm-pilot/info       board -> JSON WiFi/MQTT/device (retained, every 10 s)
- *    aj-farm-pilot/led/set    dashboard -> "ON"/"OFF"/"TOGGLE"
- *    aj-farm-pilot/led/state  board -> "ON"/"OFF"           (retained)
+ *  MQTT topics (base = aj-farm-pilot, see src/config/Config.h):
+ *    <base>/status          board -> "online"/"offline"                    (retained, last will)
+ *    <base>/info            board -> JSON device/WiFi/MQTT/battery/time/channels (retained, every 10 s)
+ *    <base>/ch/<n>/set      dashboard -> "ON"/"OFF"/"TOGGLE"   (slot must be in manual mode)
+ *    <base>/ch/<n>/config   dashboard -> "mode=schedule;name=Pump;windows=06:00-06:30/127"
+ *    <base>/ch/<n>/state    board -> "ON"/"OFF"                            (retained)
  *
  *  Required library: "PubSubClient" by Nick O'Leary (Library Manager).
  */
 #include "src/config/Config.h"
 #include "src/utils/Logger.h"
 #include "src/services/LedService.h"
+#include "src/services/BatteryService.h"
+#include "src/services/TimeService.h"
+#include "src/services/ChannelService.h"
 #include "src/services/DeviceInfoService.h"
 #include "src/network/wifi/WiFiManager.h"
 #include "src/network/mqtt/MqttManager.h"
@@ -25,40 +30,42 @@ MqttManager mqtt(MQTT_BROKER, MQTT_PORT, MQTT_RETRY_INTERVAL_MS);
 
 LedService wifiLed(PIN_LED_WIFI);
 LedService mqttLed(PIN_LED_MQTT);
-LedService controlLed(PIN_LED_CONTROL);
+BatteryService battery(PIN_BATTERY_ADC);
+ChannelService channels;
 
 unsigned long lastInfoPublish = 0;
 
-void publishLedState() {
-  mqtt.publish(MQTT_TOPIC_LED_STATE, controlLed.isOn() ? "ON" : "OFF", true);
+void publishChannelState(const Channel& c) {
+  String topic = String(MQTT_TOPIC_CH_PREFIX) + c.id + "/state";
+  mqtt.publish(topic.c_str(), c.on ? "ON" : "OFF", true);
 }
 
 void publishInfo() {
-  String json = DeviceInfoService::buildJson(mqtt, controlLed.isOn());
+  String json = DeviceInfoService::buildJson(mqtt, battery, channels);
   if (!mqtt.publish(MQTT_TOPIC_INFO, json.c_str(), true)) {
     LOG("MAIN", "Info publish failed (%u bytes)", json.length());
   }
   lastInfoPublish = millis();
 }
 
+// Topic looks like "aj-farm-pilot/ch/2/set" or "aj-farm-pilot/ch/2/config"
 void handleMessage(const String& topic, const String& payload) {
-  if (topic != MQTT_TOPIC_LED_SET) return;
+  const String prefix = MQTT_TOPIC_CH_PREFIX;
+  if (!topic.startsWith(prefix)) return;
 
-  String cmd = payload;
-  cmd.trim();
-  cmd.toUpperCase();
+  String rest = topic.substring(prefix.length());   // "2/set"
+  int slash = rest.indexOf('/');
+  if (slash < 1) return;
+  int id = rest.substring(0, slash).toInt();
+  String action = rest.substring(slash + 1);
 
-  if (cmd == "ON" || cmd == "1")        controlLed.set(true);
-  else if (cmd == "OFF" || cmd == "0")  controlLed.set(false);
-  else if (cmd == "TOGGLE")             controlLed.set(!controlLed.isOn());
-  else {
-    LOG("MAIN", "Unknown LED command: %s", payload.c_str());
-    return;
-  }
+  String err;
+  bool ok;
+  if (action == "set")         ok = channels.manual(id, payload, err);
+  else if (action == "config") ok = channels.configure(id, payload, err);
+  else return;
 
-  LOG("MAIN", "Control LED (GPIO %d) -> %s", PIN_LED_CONTROL, controlLed.isOn() ? "ON" : "OFF");
-  publishLedState();   // confirm the real state back to the dashboard
-  publishInfo();
+  if (!ok) LOG("MAIN", "Slot %d %s rejected: %s", id, action.c_str(), err.c_str());
 }
 
 void setup() {
@@ -68,15 +75,24 @@ void setup() {
 
   wifiLed.begin();
   mqttLed.begin();
-  controlLed.begin();
+  battery.begin();
+  channels.begin();
 
   wifi.begin();
+  TimeService::begin();   // after WiFi init; syncs once the network is up
   mqtt.begin();
 
-  mqtt.subscribe(MQTT_TOPIC_LED_SET);
+  mqtt.subscribe(MQTT_TOPIC_CH_SET);
+  mqtt.subscribe(MQTT_TOPIC_CH_CONFIG);
   mqtt.onMessage(handleMessage);
   mqtt.onConnected([]() {
-    publishLedState();
+    for (uint8_t i = 0; i < channels.count(); i++) publishChannelState(channels.get(i));
+    publishInfo();
+  });
+
+  // Any slot change (manual, schedule or config) is reported straight away
+  channels.onChange([](const Channel& c) {
+    publishChannelState(c);
     publishInfo();
   });
 }
@@ -90,6 +106,9 @@ void loop() {
 
   wifiLed.set(wifiUp);   // GPIO 18
   mqttLed.set(mqttUp);   // GPIO 19
+
+  battery.loop();        // GPIO 34, every 2 s
+  channels.loop();       // schedules, every 1 s (works offline once the clock is set)
 
   if (mqttUp && millis() - lastInfoPublish >= INFO_PUBLISH_INTERVAL_MS) {
     publishInfo();

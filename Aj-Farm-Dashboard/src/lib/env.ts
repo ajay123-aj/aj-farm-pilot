@@ -25,6 +25,6 @@ export const env = {
 export const topics = {
   get status() { return `${env.topicBase}/status`; },
   get info() { return `${env.topicBase}/info`; },
-  get ledSet() { return `${env.topicBase}/led/set`; },
-  get ledState() { return `${env.topicBase}/led/state`; },
+  channelSet(id: number) { return `${env.topicBase}/ch/${id}/set`; },
+  channelConfig(id: number) { return `${env.topicBase}/ch/${id}/config`; },
 };

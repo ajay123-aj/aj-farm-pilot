@@ -2,7 +2,7 @@ import "server-only";
 import { EventEmitter } from "node:events";
 import mqtt, { type MqttClient } from "mqtt";
 import { env, topics } from "./env";
-import type { DeviceInfo, LedState, Snapshot } from "./types";
+import type { ChannelMode, DeviceInfo, OnOff, ScheduleWindow, Snapshot } from "./types";
 
 /**
  * One MQTT connection for the whole Next.js server process.
@@ -33,7 +33,7 @@ function createHub(): Hub {
 
   const state: Hub["state"] = {
     broker: { url: safeUrl(env.mqttUrl), connected: false, error: null, since: null },
-    device: { status: "unknown", statusAt: null, info: null, infoAt: null, led: null, ledAt: null },
+    device: { status: "unknown", statusAt: null, info: null, infoAt: null },
   };
   const changed = () => events.emit("update");
 
@@ -48,7 +48,7 @@ function createHub(): Hub {
 
   client.on("connect", () => {
     state.broker = { ...state.broker, connected: true, error: null, since: Date.now() };
-    client.subscribe([topics.status, topics.info, topics.ledState], { qos: 1 });
+    client.subscribe([topics.status, topics.info], { qos: 1 });
     console.log(`[mqtt] connected to ${state.broker.url}`);
     changed();
   });
@@ -72,18 +72,11 @@ function createHub(): Hub {
     if (topic === topics.status) {
       state.device.status = msg === "online" ? "online" : msg === "offline" ? "offline" : "unknown";
       state.device.statusAt = now;
-    } else if (topic === topics.ledState) {
-      const v = msg.toUpperCase();
-      if (v === "ON" || v === "OFF") {
-        state.device.led = v;
-        state.device.ledAt = now;
-      }
     } else if (topic === topics.info) {
       try {
         const info = JSON.parse(msg) as DeviceInfo;
         state.device.info = info;
         state.device.infoAt = now;
-        if (info.led?.state === "ON" || info.led?.state === "OFF") state.device.led = info.led.state;
       } catch {
         console.warn("[mqtt] bad info JSON:", msg.slice(0, 120));
       }
@@ -106,15 +99,34 @@ export function getSnapshot(): Snapshot {
   return {
     broker: { ...state.broker },
     device: { ...state.device },
-    topics: { status: topics.status, info: topics.info, ledSet: topics.ledSet, ledState: topics.ledState },
+    topics: {
+      status: topics.status,
+      info: topics.info,
+      channelSet: topics.channelSet(0).replace("/0/", "/<n>/"),
+      channelConfig: topics.channelConfig(0).replace("/0/", "/<n>/"),
+    },
     serverTime: Date.now(),
   };
 }
 
-export function sendLedCommand(cmd: LedState | "TOGGLE"): Promise<void> {
+function publish(topic: string, payload: string): Promise<void> {
   const { client } = getHub();
   return new Promise((resolve, reject) => {
     if (!client.connected) return reject(new Error("Dashboard is not connected to the MQTT broker"));
-    client.publish(topics.ledSet, cmd, { qos: 1, retain: false }, (err) => (err ? reject(err) : resolve()));
+    client.publish(topic, payload, { qos: 1, retain: false }, (err) => (err ? reject(err) : resolve()));
   });
+}
+
+/** Manual ON/OFF for one slot (the board ignores it unless the slot is in manual mode). */
+export function sendChannelCommand(id: number, cmd: OnOff | "TOGGLE"): Promise<void> {
+  return publish(topics.channelSet(id), cmd);
+}
+
+/** Mode, name and schedule for one slot, in the board's "key=value;..." format. */
+export function sendChannelConfig(
+  id: number,
+  cfg: { mode: ChannelMode; name: string; windows: ScheduleWindow[] },
+): Promise<void> {
+  const windows = cfg.windows.map((w) => `${w.on}-${w.off}/${w.days}`).join(",");
+  return publish(topics.channelConfig(id), `mode=${cfg.mode};name=${cfg.name};windows=${windows}`);
 }

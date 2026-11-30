@@ -2,11 +2,12 @@
 #include <WiFi.h>
 #include "../config/Config.h"
 #include "../utils/JsonUtil.h"
+#include "TimeService.h"
 
-String DeviceInfoService::buildJson(MqttManager& mqtt, bool controlLedOn) {
+String DeviceInfoService::buildJson(MqttManager& mqtt, const BatteryService& battery, const ChannelService& channels) {
   unsigned long now = millis();
   String j;
-  j.reserve(900);
+  j.reserve(1800);
 
   j += "{\"device\":{";
   j += "\"name\":\"" + jsonEscape(DEVICE_NAME) + "\",";
@@ -40,13 +41,24 @@ String DeviceInfoService::buildJson(MqttManager& mqtt, bool controlLedOn) {
   j += "\"topics\":{";
   j += "\"status\":\"" MQTT_TOPIC_STATUS "\",";
   j += "\"info\":\"" MQTT_TOPIC_INFO "\",";
-  j += "\"ledSet\":\"" MQTT_TOPIC_LED_SET "\",";
-  j += "\"ledState\":\"" MQTT_TOPIC_LED_STATE "\"";
+  j += "\"channelSet\":\"" MQTT_TOPIC_CH_SET "\",";
+  j += "\"channelConfig\":\"" MQTT_TOPIC_CH_CONFIG "\"";
   j += "}},";
 
-  j += "\"led\":{";
-  j += "\"pin\":" + String(PIN_LED_CONTROL) + ",";
-  j += "\"state\":\"" + String(controlLedOn ? "ON" : "OFF") + "\"";
+  j += "\"time\":{";
+  j += "\"synced\":" + String(TimeService::synced() ? "true" : "false") + ",";
+  j += "\"local\":\"" + TimeService::localString() + "\",";
+  j += "\"tz\":\"" TIME_ZONE "\"";
+  j += "},";
+
+  j += "\"channels\":" + channels.toJson() + ",";
+
+  j += "\"battery\":{";
+  j += "\"present\":" + String(battery.present() ? "true" : "false") + ",";
+  j += "\"voltage\":" + String(battery.voltage(), 2) + ",";
+  j += "\"percent\":" + String(battery.percent()) + ",";
+  j += "\"low\":" + String(battery.low() ? "true" : "false") + ",";
+  j += "\"pin\":" + String(battery.pin());
   j += "}}";
 
   return j;
