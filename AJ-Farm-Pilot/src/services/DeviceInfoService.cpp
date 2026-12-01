@@ -4,7 +4,7 @@
 #include "../utils/JsonUtil.h"
 #include "TimeService.h"
 
-String DeviceInfoService::buildJson(MqttManager& mqtt, const BatteryService& battery, const ChannelService& channels) {
+String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, const BatteryService& battery, const ChannelService& channels) {
   unsigned long now = millis();
   String j;
   j.reserve(1800);
@@ -29,7 +29,8 @@ String DeviceInfoService::buildJson(MqttManager& mqtt, const BatteryService& bat
   j += "\"bssid\":\"" + WiFi.BSSIDstr() + "\",";
   j += "\"rssi\":" + String(WiFi.RSSI()) + ",";
   j += "\"channel\":" + String(WiFi.channel()) + ",";
-  j += "\"hostname\":\"" + jsonEscape(WiFi.getHostname()) + "\"";
+  j += "\"hostname\":\"" + jsonEscape(WiFi.getHostname()) + "\",";
+  j += wifi.knownJson();
   j += "},";
 
   j += "\"mqtt\":{";

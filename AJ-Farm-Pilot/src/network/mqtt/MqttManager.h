@@ -16,6 +16,7 @@ public:
   bool isConnected();
   bool publish(const char* topic, const char* payload, bool retained = false);
   void subscribe(const char* topic);
+  void disconnectClean();          // proper MQTT DISCONNECT: broker drops the last-will ("offline")
 
   void onMessage(MessageHandler h)     { _onMessage = h; }
   void onConnected(ConnectedHandler h) { _onConnected = h; }

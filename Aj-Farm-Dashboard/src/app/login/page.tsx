@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { LoginForm } from "./LoginForm";
+import { LogoTile } from "../Brand";
 
 export const metadata: Metadata = { title: "Sign in · AJ Farm Dashboard" };
 
@@ -21,7 +22,8 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
           <circle cx="470" cy="170" r="60" fill="currentColor" opacity=".5" />
         </svg>
         <div className="relative flex items-center gap-3 text-lg font-semibold">
-          <Logo /> AJ Farm
+          <LogoTile size={40} className="rounded-xl ring-1 ring-white/30" />
+          <span className="font-bold tracking-tight">AJ Farm</span>
         </div>
         <div className="relative max-w-md">
           <h1 className="text-5xl font-semibold leading-[1.05] tracking-tight">Your field, one screen away.</h1>
@@ -35,7 +37,7 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
       <section className="flex items-center justify-center p-6 sm:p-12">
         <div className="w-full max-w-sm">
           <div className="mb-8 flex items-center gap-3 text-lg font-semibold lg:hidden">
-            <span className="text-brand"><Logo /></span> AJ Farm
+            <LogoTile size={40} /> <span className="font-bold tracking-tight">AJ Farm</span>
           </div>
           <h2 className="text-3xl font-semibold tracking-tight">Admin sign in</h2>
           <p className="mt-2 text-mute">Use the admin account set in the dashboard&apos;s environment file.</p>
@@ -45,15 +47,5 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
         </div>
       </section>
     </main>
-  );
-}
-
-function Logo() {
-  return (
-    <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden>
-      <path d="M16 29V14" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
-      <path d="M16 18c0-6 4-10 11-10 0 7-4 11-11 10Z" fill="currentColor" />
-      <path d="M16 22c0-5-3-8-9-8 0 6 3 9 9 8Z" fill="currentColor" opacity=".7" />
-    </svg>
   );
 }

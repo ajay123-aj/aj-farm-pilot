@@ -6,7 +6,7 @@ import {
   DAYS, EVERY_DAY, MAX_RULES, NAME_MAX, UNITS, cleanName, describeRule, nextChange, normDateTime,
   sameRules, splitSeconds, unitSec, validateConfig, type UnitKey,
 } from "@/lib/channels";
-import { Card, Lamp } from "./ui";
+import { Bulb, Switch } from "./ui";
 
 const SLOT_COLORS = ["var(--bulb)", "#3b82f6", "#e5484d"];
 export const slotColor = (id: number) => SLOT_COLORS[(id - 1) % SLOT_COLORS.length];
@@ -42,113 +42,114 @@ function newRule(type: ScheduleRule["type"], now: Date): ScheduleRule {
   return { type: "cycle", start: toLocalDT(start), every: 7200, for: 600 };
 }
 
-/* ---------------- top-row summary card ---------------- */
+/* ---------------- slot tiles (quick control) ---------------- */
 
-export function ChannelsSummary({
-  channels, online, open, onOpen,
-}: { channels: Channel[] | undefined; online: boolean; open: boolean; onOpen: (id: number) => void }) {
-  const list = channels ?? [];
-  const onCount = list.filter((c) => c.state === "ON").length;
-
-  return (
-    <Card className="flex flex-col">
-      <div className="flex items-center justify-between">
-        <h2 className="font-semibold">Control LEDs</h2>
-        <span className="text-sm text-mute">{list.length ? `${onCount} of ${list.length} on` : "3 slots"}</span>
-      </div>
-
-      <div className="mt-4 flex flex-1 flex-col gap-2">
-        {list.length === 0 && (
-          <p className="rounded-lg bg-surface-2 px-4 py-6 text-center text-sm text-mute">
-            {online ? "Flash firmware 1.4 to get the 3 slots." : "Waiting for the board…"}
-          </p>
-        )}
-        {list.map((c) => (
-          <button
-            key={c.id}
-            onClick={() => onOpen(c.id)}
-            className="group flex items-center gap-3 rounded-xl bg-surface-2 px-3.5 py-3 text-left transition hover:bg-line/60 focus-visible:outline-2 focus-visible:outline-brand"
-          >
-            <Lamp on={online && c.state === "ON"} color={slotColor(c.id)} size={18} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{c.name}</span>
-              <span className="block text-xs text-mute">
-                GPIO {c.pin} · {c.mode === "schedule" ? `Schedule (${c.rules?.length ?? 0} rules)` : "Manual"}
-              </span>
-            </span>
-            <span className={`text-sm font-semibold ${c.state === "ON" ? "text-ok" : "text-mute"}`}>{c.state === "ON" ? "On" : "Off"}</span>
-            <span className="text-mute transition group-hover:translate-x-0.5" aria-hidden>›</span>
-          </button>
-        ))}
-      </div>
-
-      {list.length > 0 && (
-        <button onClick={() => onOpen(list[0].id)} className="mt-4 h-11 rounded-lg border border-line font-medium transition hover:bg-surface-2">
-          {open ? "Controls open below ↓" : "Open controls and schedules"}
-        </button>
-      )}
-    </Card>
-  );
-}
-
-/* ---------------- full controls: one card per slot ---------------- */
-
-export function ChannelsPanel({
-  channels, online, selected, boardNow, timeSynced, status, onClose, onManual, onConfig,
+export function SlotTiles({
+  channels, online, boardNow, timeSynced, status, onManual, onConfig,
 }: {
-  channels: Channel[];
+  channels: Channel[] | undefined;
   online: boolean;
-  selected: number | null;
   boardNow: Date | null;
   timeSynced: boolean;
   status: Record<number, SlotStatus>;
-  onClose: () => void;
   onManual: (id: number, state: OnOff) => void;
   onConfig: (id: number, cfg: ConfigPayload) => void;
 }) {
+  const list = channels ?? [];
+  if (list.length === 0) {
+    return (
+      <div className="card-shadow rounded-3xl border border-dashed border-line bg-surface px-6 py-10 text-center text-mute">
+        {online ? "Flash firmware 1.4 or newer to get the 3 slots." : "Waiting for the board to report its slots…"}
+      </div>
+    );
+  }
+
   return (
-    <section id="slots" className="scroll-mt-20 rounded-2xl border border-line bg-surface-2/60 p-4 sm:p-5">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold tracking-tight">Control LED slots</h2>
-          <p className="text-sm text-mute">
-            {timeSynced && boardNow
-              ? <>Board clock {boardNow.toTimeString().slice(0, 8)} IST. Schedules run on the board, even when this page is closed.</>
-              : <span className="text-warn">Board clock not set yet. Schedules start once the board gets internet time.</span>}
-          </p>
-        </div>
-        <button onClick={onClose} className="h-9 rounded-lg border border-line bg-surface px-3 text-sm font-medium hover:bg-surface-2">
-          Close
-        </button>
-      </div>
-      <div className="grid gap-4 xl:grid-cols-3">
-        {channels.map((c) => (
-          <SlotEditor
-            // Reset the draft whenever the board reports a different saved config
-            key={`${c.id}|${c.mode}|${c.name}|${JSON.stringify(c.rules)}`}
-            ch={{ ...c, rules: c.rules ?? [] }}
-            online={online}
-            highlighted={selected === c.id}
-            boardNow={boardNow}
-            status={status[c.id] ?? { pending: null, error: null }}
-            onManual={onManual}
-            onConfig={onConfig}
-          />
-        ))}
-      </div>
-    </section>
+    <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {list.map((c, i) => {
+        const isOn = c.state === "ON";
+        const color = slotColor(c.id);
+        const st = status[c.id] ?? { pending: null, error: null };
+        const auto = c.mode === "schedule";
+        const next = auto && boardNow ? nextChange(c.rules ?? [], boardNow) : null;
+        const lit = online && isOn;
+        return (
+          <article
+            key={c.id}
+            className={`rise card-shadow relative flex min-w-0 flex-col overflow-hidden rounded-3xl border bg-surface p-5 transition border-line has-[details[open]]:border-brand/50 has-[details[open]]:ring-2 has-[details[open]]:ring-brand/15`}
+            style={{ animationDelay: `${i * 60}ms` }}
+          >
+            {/* colour wash when lit */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute -top-16 -right-16 h-48 w-48 rounded-full transition-opacity duration-700"
+              style={{ background: `radial-gradient(circle, ${color}, transparent 70%)`, opacity: lit ? 0.22 : 0 }}
+            />
+            <div className="relative flex items-start gap-3">
+              <Bulb on={lit} color={color} />
+              <div className="min-w-0 flex-1 pt-1">
+                <h3 className="truncate text-lg font-semibold">{c.name}</h3>
+                <p className="text-xs text-mute">Slot {c.id} · GPIO {c.pin}</p>
+              </div>
+              <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${auto ? "bg-info/12 text-info" : "bg-surface-2 text-mute"}`}>
+                {auto ? "Auto" : "Manual"}
+              </span>
+            </div>
+
+            <div className="relative mt-5 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-3xl font-semibold tracking-tight" style={{ color: lit ? "var(--ok)" : undefined }}>
+                  {st.pending ?? (isOn ? "On" : "Off")}
+                </p>
+                <p className="mt-0.5 min-h-5 text-sm text-mute">
+                  {auto
+                    ? next ? <>Turns {next.on ? "on" : "off"} {whenLabel(next.at, boardNow!)}</> : `${c.rules?.length ?? 0} rule${c.rules?.length === 1 ? "" : "s"}, no upcoming change`
+                    : "Tap the switch to change"}
+                </p>
+              </div>
+              <Switch
+                checked={isOn}
+                color={color}
+                disabled={!online || auto || !!st.pending}
+                label={auto ? `${c.name} runs on schedule` : `Turn ${c.name} ${isOn ? "off" : "on"}`}
+                onChange={(v) => onManual(c.id, v ? "ON" : "OFF")}
+              />
+            </div>
+
+            {st.error && <p role="alert" className="relative mt-2 text-sm text-bad">{st.error}</p>}
+
+            {/* Same collapsible style as "MQTT topics" in the Device card */}
+            <details className="group relative mt-5 rounded-2xl bg-surface-2 px-4 py-2 text-sm">
+              <summary className="cursor-pointer list-none py-1 font-medium text-mute group-open:text-ink [&::-webkit-details-marker]:hidden">
+                <span className="inline-block transition group-open:rotate-90">›</span> {auto ? "Edit schedule" : "Mode & schedule"}
+              </summary>
+              <SlotSettings
+                // Reset the draft whenever the board reports a different saved config
+                key={`${c.id}|${c.mode}|${c.name}|${JSON.stringify(c.rules)}`}
+                ch={{ ...c, rules: c.rules ?? [] }}
+                online={online}
+                boardNow={boardNow}
+                timeSynced={timeSynced}
+                status={st}
+                onConfig={onConfig}
+              />
+            </details>
+          </article>
+        );
+      })}
+    </div>
   );
 }
 
-function SlotEditor({
-  ch, online, highlighted, boardNow, status, onManual, onConfig,
+/** Name, mode and schedule rules for one slot, shown inside its card. */
+function SlotSettings({
+  ch, online, boardNow, timeSynced, status, onConfig,
 }: {
   ch: Channel;
   online: boolean;
-  highlighted: boolean;
   boardNow: Date | null;
+  timeSynced: boolean;
   status: SlotStatus;
-  onManual: (id: number, state: OnOff) => void;
   onConfig: (id: number, cfg: ConfigPayload) => void;
 }) {
   const [name, setName] = useState(ch.name);
@@ -159,9 +160,7 @@ function SlotEditor({
   const dirty = !configMatches(ch, draft);
   const invalid = validateConfig(draft);
   const busy = !!status.pending;
-  const isOn = ch.state === "ON";
   const now = boardNow ?? new Date();
-  const next = ch.mode === "schedule" && boardNow ? nextChange(ch.rules, boardNow) : null;
 
   const pickMode = (m: ChannelMode) => {
     setMode(m);
@@ -176,78 +175,54 @@ function SlotEditor({
   const add = (type: ScheduleRule["type"]) => setRules((rs) => [...rs, newRule(type, now)]);
 
   return (
-    <Card className={`flex flex-col transition ${highlighted ? "ring-2 ring-brand" : ""}`}>
-      {/* Header: lamp + editable name */}
-      <div className="flex items-center gap-3">
-        <Lamp on={online && isOn} color={slotColor(ch.id)} size={26} />
+    <div className="space-y-4 pt-2 pb-2">
+      {/* Name */}
+      <label className={labelCls}>Slot name
         <input
-          aria-label={`Slot ${ch.id} name`}
           value={name}
           maxLength={NAME_MAX}
           onChange={(e) => setName(e.target.value)}
-          className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-lg font-semibold outline-none hover:border-line focus:border-brand"
+          className={`${inputCls} font-medium text-ink`}
         />
-        <span className="shrink-0 text-sm text-mute">GPIO {ch.pin}</span>
-      </div>
-
-      <p className="mt-3 text-3xl font-semibold" style={{ color: isOn ? "var(--ok)" : undefined }}>
-        {status.pending ?? (isOn ? "On" : "Off")}
-      </p>
+      </label>
 
       {/* Mode switch */}
-      <div role="radiogroup" aria-label="Mode" className="mt-4 grid grid-cols-2 rounded-lg bg-surface-2 p-1">
-        {(["manual", "schedule"] as const).map((m) => (
-          <button
-            key={m}
-            role="radio"
-            aria-checked={mode === m}
-            disabled={!online || busy}
-            onClick={() => pickMode(m)}
-            className={`h-10 rounded-md text-sm font-medium transition disabled:opacity-50 ${mode === m ? "bg-surface shadow-sm" : "text-mute hover:text-ink"}`}
-          >
-            {m === "manual" ? "Manual" : "Schedule"}
-          </button>
-        ))}
+      <div>
+        <p className="mb-1 text-xs text-mute">Mode</p>
+        <div role="radiogroup" aria-label="Mode" className="grid grid-cols-2 rounded-xl border border-line bg-surface p-1">
+          {(["manual", "schedule"] as const).map((m) => (
+            <button
+              key={m}
+              role="radio"
+              aria-checked={mode === m}
+              disabled={!online || busy}
+              onClick={() => pickMode(m)}
+              className={`h-10 rounded-lg text-sm font-medium transition disabled:opacity-50 ${mode === m ? "bg-brand text-brand-ink shadow-sm" : "text-mute hover:text-ink"}`}
+            >
+              {m === "manual" ? "Manual" : "Schedule"}
+            </button>
+          ))}
+        </div>
+        <p className="mt-1.5 text-xs text-mute">
+          {mode === "manual"
+            ? "Use the switch above to turn the slot on or off."
+            : timeSynced
+              ? "Runs on the board by itself, even when this page is closed."
+              : <span className="text-warn">Board clock not set yet. Schedules start once it gets internet time.</span>}
+        </p>
       </div>
 
-      {/* Manual controls */}
-      {ch.mode === "manual" && mode === "manual" && (
-        <div className="mt-4 grid grid-cols-2 gap-2">
-          <button
-            onClick={() => onManual(ch.id, "ON")}
-            disabled={!online || busy || isOn}
-            className="h-12 rounded-lg bg-brand font-medium text-brand-ink transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Turn on
-          </button>
-          <button
-            onClick={() => onManual(ch.id, "OFF")}
-            disabled={!online || busy || !isOn}
-            className="h-12 rounded-lg border border-line bg-surface font-medium transition hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Turn off
-          </button>
-        </div>
-      )}
-
-      {ch.mode === "schedule" && (
-        <p className="mt-4 rounded-lg bg-surface-2 px-3.5 py-2.5 text-sm">
-          Running on schedule.{" "}
-          {next ? <>Turns <b>{next.on ? "on" : "off"}</b> {whenLabel(next.at, boardNow!)}.</> : <span className="text-mute">No upcoming change.</span>}
-        </p>
-      )}
-
       {/* Rules */}
-      <div className="mt-5 border-t border-line pt-4">
+      <div>
         <div className="mb-2 flex items-center justify-between">
-          <h3 className="font-medium">Schedule rules</h3>
+          <h4 className="text-sm font-semibold">Schedule rules</h4>
           <span className="text-xs text-mute">{rules.length} of {MAX_RULES}</span>
         </div>
         {rules.length === 0 && <p className="mb-2 text-sm text-mute">No rules yet. Add one below to use schedule mode.</p>}
 
         <ul className="space-y-3">
           {rules.map((r, i) => (
-            <li key={i} className="rounded-lg border border-line p-3">
+            <li key={i} className="rounded-xl border border-line bg-surface p-3">
               <div className="mb-2 flex items-center gap-2">
                 <span className="rounded-md bg-surface-2 px-2 py-0.5 text-xs font-semibold">
                   {r.type === "daily" ? "Daily times" : r.type === "once" ? "One time" : "Repeat"}
@@ -263,12 +238,12 @@ function SlotEditor({
         </ul>
 
         <div className="mt-3 grid grid-cols-3 gap-2">
-          {([["daily", "Daily times"], ["once", "One time (date)"], ["cycle", "Repeat every…"]] as const).map(([t, label]) => (
+          {([["daily", "Daily times"], ["once", "One time"], ["cycle", "Repeat every…"]] as const).map(([t, label]) => (
             <button
               key={t}
               onClick={() => add(t)}
               disabled={rules.length >= MAX_RULES}
-              className="h-11 rounded-lg border border-dashed border-line px-1 text-xs font-medium text-mute transition hover:border-brand hover:text-ink disabled:opacity-40 sm:text-sm"
+              className="h-11 rounded-xl border border-dashed border-mute/40 px-1 text-xs leading-tight font-medium text-mute transition hover:border-brand hover:text-ink disabled:opacity-40"
             >
               + {label}
             </button>
@@ -277,35 +252,37 @@ function SlotEditor({
       </div>
 
       {/* Save bar */}
-      <div className="mt-auto pt-4">
-        {dirty && invalid && <p className="mb-2 text-sm text-bad">{invalid}</p>}
-        {status.error && <p role="alert" className="mb-2 text-sm text-bad">{status.error}</p>}
-        {dirty && (
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              onClick={() => { setName(ch.name); setMode(ch.mode); setRules(ch.rules); }}
-              disabled={busy}
-              className="h-11 rounded-lg border border-line font-medium hover:bg-surface-2 disabled:opacity-40"
-            >
-              Discard
-            </button>
-            <button
-              onClick={() => onConfig(ch.id, draft)}
-              disabled={!online || busy || !!invalid}
-              className="h-11 rounded-lg bg-brand font-medium text-brand-ink hover:brightness-110 disabled:opacity-40"
-            >
-              {busy ? "Saving…" : "Save"}
-            </button>
-          </div>
-        )}
-      </div>
-    </Card>
+      {(dirty || status.error) && (
+        <div>
+          {dirty && invalid && <p className="mb-2 text-sm text-bad">{invalid}</p>}
+          {status.error && <p role="alert" className="mb-2 text-sm text-bad">{status.error}</p>}
+          {dirty && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => { setName(ch.name); setMode(ch.mode); setRules(ch.rules); }}
+                disabled={busy}
+                className="h-11 rounded-xl border border-line font-medium hover:bg-surface-2 disabled:opacity-40"
+              >
+                Discard
+              </button>
+              <button
+                onClick={() => onConfig(ch.id, draft)}
+                disabled={!online || busy || !!invalid}
+                className="h-11 rounded-xl bg-brand font-medium text-brand-ink hover:brightness-110 disabled:opacity-40"
+              >
+                {busy ? "Saving…" : "Save"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
 /* ---------------- rule editors ---------------- */
 
-const inputCls = "h-10 w-full rounded-md border border-line bg-surface px-2 text-base";
+const inputCls = "h-10 w-full min-w-0 rounded-md border border-line bg-surface px-2 text-base";
 const labelCls = "flex min-w-0 flex-col gap-1 text-xs text-mute";
 
 function DailyEditor({ r, onChange }: { r: DailyRule; onChange: (r: DailyRule) => void }) {
@@ -320,7 +297,7 @@ function DailyEditor({ r, onChange }: { r: DailyRule; onChange: (r: DailyRule) =
           <input type="time" value={r.off} onChange={(e) => onChange({ ...r, off: e.target.value })} className={inputCls} />
         </label>
       </div>
-      <div className="flex flex-wrap gap-1">
+      <div className="grid grid-cols-7 gap-1">
         {DAYS.map((d) => {
           const active = !!(r.days & d.bit);
           return (
@@ -328,7 +305,7 @@ function DailyEditor({ r, onChange }: { r: DailyRule; onChange: (r: DailyRule) =
               key={d.bit}
               aria-pressed={active}
               onClick={() => onChange({ ...r, days: r.days ^ d.bit })}
-              className={`h-8 min-w-10 rounded-md px-1.5 text-xs font-medium transition ${active ? "bg-brand text-brand-ink" : "bg-surface-2 text-mute hover:text-ink"}`}
+              className={`h-8 min-w-0 rounded-md px-0 text-xs font-medium transition ${active ? "bg-brand text-brand-ink" : "bg-surface-2 text-mute hover:text-ink"}`}
             >
               {d.short}
             </button>
@@ -364,7 +341,7 @@ function DailyEditor({ r, onChange }: { r: DailyRule; onChange: (r: DailyRule) =
 
 function OnceEditor({ r, onChange }: { r: OnceRule; onChange: (r: OnceRule) => void }) {
   return (
-    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
       <label className={labelCls}>On at (date and time)
         <input type="datetime-local" step={1} value={r.start} onChange={(e) => onChange({ ...r, start: normDateTime(e.target.value) })} className={inputCls} />
       </label>
@@ -429,7 +406,7 @@ function DurationInput({ value, onChange }: { value: number; onChange: (sec: num
         inputMode="numeric"
         value={n}
         onChange={(e) => { setN(e.target.value); emit(e.target.value, unit); }}
-        className="h-10 w-16 shrink-0 rounded-md border border-line bg-surface px-2 text-base text-ink"
+        className="h-10 w-12 shrink-0 rounded-md border border-line bg-surface px-1.5 text-base text-ink"
       />
       <select
         value={unit}

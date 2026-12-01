@@ -1,14 +1,31 @@
 #pragma once
 
 // ================== Device ==================
-#define FIRMWARE_VERSION       "1.4.0"
+#define FIRMWARE_VERSION       "1.5.0"
 #define DEVICE_NAME            "AJ Farm Pilot"
 
 // ================== WiFi ==================
 // Must be the SAME router as the MQTT broker (192.168.29.x), and 2.4 GHz (ESP32 has no 5 GHz)
-#define WIFI_SSID              "Galaxy S25 1C4B"
-#define WIFI_PASSWORD          "Aj@26052000"
-#define WIFI_RETRY_INTERVAL_MS 5000UL   // retry every 5 s while disconnected
+// Add as many networks as you want: { "SSID", "PASSWORD" }.
+// The board scans, then connects to the strongest one in range. If it fails, it tries the
+// next one. If none are in range it stays disconnected and rescans every WIFI_RETRY_INTERVAL_MS.
+// More networks can be added from the dashboard (header WiFi button); those are saved in flash
+// and tried together with these.
+#define WIFI_NETWORKS { \
+  { "Aj-AHM-Home-2ghz","Aj@26052000" },  /* WiFi 3 */ \
+  { "Galaxy S25 1C4B", "Aj@26052000" },  /* WiFi 1 */ \
+  { "JioFiber-RRXyL_5G","aighai6OuHoo3aht" },  /* WiFi 2 */ \
+}
+#define WIFI_RETRY_INTERVAL_MS   5000UL    // rescan every 5 s while no network is connected
+#define WIFI_CONNECT_TIMEOUT_MS  10000UL   // give each network 10 s before trying the next one
+// ---- Long range ----
+#define WIFI_TX_POWER            WIFI_POWER_19_5dBm  // max transmit power. If the board resets when WiFi
+                                                     // starts (weak supply), try WIFI_POWER_17dBm
+#define WIFI_SCAN_MS_PER_CHANNEL 400       // listen longer on each channel to find weak networks (default 300/100)
+#define WIFI_BEACON_TIMEOUT_S    15        // keep a weak link through short fades (ESP32 default: 6 s)
+#define WIFI_WEAK_RSSI           (-80)     // at or below this, give the handshake twice as long
+#define WIFI_VERIFY_MS           25000UL   // new network from dashboard: MQTT must connect within 25 s
+                                           // or the board goes back and does not save it
 
 // ================== MQTT ==================
 #define MQTT_BROKER            "192.168.29.137"
@@ -26,6 +43,13 @@
 #define MQTT_TOPIC_CH_PREFIX   MQTT_TOPIC_BASE "/ch/"           // + "<n>/set" | "<n>/config" | "<n>/state"
 #define MQTT_TOPIC_CH_SET      MQTT_TOPIC_CH_PREFIX "+/set"     // dashboard -> board: "ON"/"OFF"/"TOGGLE" (manual mode)
 #define MQTT_TOPIC_CH_CONFIG   MQTT_TOPIC_CH_PREFIX "+/config"  // dashboard -> board: mode, name, schedule (see ChannelService)
+#define MQTT_TOPIC_WIFI_SCAN    MQTT_TOPIC_BASE "/wifi/scan"     // dashboard -> board: any payload = scan now
+#define MQTT_TOPIC_WIFI_CONNECT MQTT_TOPIC_BASE "/wifi/connect"  // dashboard -> board: "<ssid>" newline "<password>"
+#define MQTT_TOPIC_WIFI_FORGET  MQTT_TOPIC_BASE "/wifi/forget"   // dashboard -> board: "<ssid>"
+#define MQTT_TOPIC_WIFI_NETWORKS MQTT_TOPIC_BASE "/wifi/networks" // board -> dashboard: scan result JSON
+#define MQTT_TOPIC_WIFI_RESULT  MQTT_TOPIC_BASE "/wifi/result"   // board -> dashboard: {action,ssid,ok,message}
+#define MQTT_TOPIC_RESTART      MQTT_TOPIC_BASE "/restart"       // dashboard -> board: "restart" = reboot the ESP32
+#define RESTART_DELAY_MS        1000UL                           // wait before rebooting so "offline" reaches the broker
 #define INFO_PUBLISH_INTERVAL_MS 10000UL                        // send details every 10 s
 
 // ================== Control LED slots (channels) ==================

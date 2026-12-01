@@ -44,6 +44,8 @@ export type DeviceInfo = {
     rssi: number;
     channel: number;
     hostname: string;
+    saved?: string[];    // added from the dashboard, stored on the board (firmware 1.5+)
+    builtin?: string[];  // from Config.h
   };
   mqtt: {
     broker: string;
@@ -63,8 +65,17 @@ export type DeviceInfo = {
   channels?: Channel[];
 };
 
+// <base>/wifi/networks - result of a scan the dashboard asked for
+export type WifiNetwork = { ssid: string; rssi: number; channel: number; secure: boolean; known: boolean };
+// <base>/wifi/result - outcome of scan / connect / forget
+export type WifiResult = { action: "scan" | "connect" | "forget"; ssid: string; ok: boolean; message: string };
+
 // What the dashboard server streams to the browser
 export type Snapshot = {
+  wifi: {
+    scan: { at: number; networks: WifiNetwork[] } | null;
+    result: (WifiResult & { at: number }) | null;
+  };
   broker: {
     url: string;
     connected: boolean;

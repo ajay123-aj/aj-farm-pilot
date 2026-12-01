@@ -96,6 +96,13 @@ bool MqttManager::isConnected() {
   return _client.connected();
 }
 
+void MqttManager::disconnectClean() {
+  if (!_client.connected()) return;
+  _client.disconnect();   // sends DISCONNECT, so a later reconnect can't trigger a stale "offline" will
+  _net.stop();
+  setState(ConnectionState::Disconnected);
+}
+
 bool MqttManager::publish(const char* topic, const char* payload, bool retained) {
   if (!_client.connected()) return false;
   return _client.publish(topic, payload, retained);

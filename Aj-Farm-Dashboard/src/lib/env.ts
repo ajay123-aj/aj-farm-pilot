@@ -27,4 +27,10 @@ export const topics = {
   get info() { return `${env.topicBase}/info`; },
   channelSet(id: number) { return `${env.topicBase}/ch/${id}/set`; },
   channelConfig(id: number) { return `${env.topicBase}/ch/${id}/config`; },
+  get wifiScan() { return `${env.topicBase}/wifi/scan`; },
+  get wifiConnect() { return `${env.topicBase}/wifi/connect`; },
+  get wifiForget() { return `${env.topicBase}/wifi/forget`; },
+  get wifiNetworks() { return `${env.topicBase}/wifi/networks`; },
+  get wifiResult() { return `${env.topicBase}/wifi/result`; },
+  get restart() { return `${env.topicBase}/restart`; },
 };

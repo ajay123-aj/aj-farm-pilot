@@ -1,12 +1,12 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #f4f6f1;
+  --bg: #f3f5ee;
   --surface: #ffffff;
-  --surface-2: #eef2ea;
+  --surface-2: #eef2e8;
   --ink: #14201a;
   --mute: #5d6b62;
-  --line: #dde4d8;
+  --line: #dfe6d9;
   --brand: #1f5f3a;
   --brand-ink: #ffffff;
   --leaf: #6aa32b;
@@ -14,16 +14,20 @@
   --warn: #b7791f;
   --bad: #c2392f;
   --bulb: #f5b81c;
+  --info: #2f6fdb;
+  --shadow: 0 1px 2px rgb(20 32 26 / .04), 0 8px 24px -12px rgb(20 32 26 / .12);
+  --glow-a: rgb(106 163 43 / .16);
+  --glow-b: rgb(245 184 28 / .10);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e1411;
-    --surface: #151d18;
-    --surface-2: #1b251f;
+    --bg: #0b110e;
+    --surface: #131b16;
+    --surface-2: #1a241e;
     --ink: #e7eee9;
     --mute: #94a39a;
-    --line: #26332b;
+    --line: #253229;
     --brand: #2f8a55;
     --brand-ink: #ffffff;
     --leaf: #8cc84b;
@@ -31,6 +35,10 @@
     --warn: #e0a743;
     --bad: #ff6b5e;
     --bulb: #ffd24a;
+    --info: #6ea4ff;
+    --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 12px 32px -16px rgb(0 0 0 / .6);
+    --glow-a: rgb(140 200 75 / .08);
+    --glow-b: rgb(255 210 74 / .05);
   }
 }
 
@@ -48,20 +56,83 @@
   --color-warn: var(--warn);
   --color-bad: var(--bad);
   --color-bulb: var(--bulb);
+  --color-info: var(--info);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
 body {
-  background: var(--bg);
+  background:
+    radial-gradient(60rem 40rem at 10% -10%, var(--glow-a), transparent 60%),
+    radial-gradient(50rem 30rem at 100% 0%, var(--glow-b), transparent 60%),
+    var(--bg);
+  background-attachment: fixed;
   color: var(--ink);
 }
 
+.card-shadow { box-shadow: var(--shadow); }
+
+/* ---------- motion ---------- */
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; }
   50% { opacity: .35; }
 }
 .pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
+
+/* dashes travelling along a link line */
+@keyframes flow { to { stroke-dashoffset: -24; } }
+.flow { stroke-dasharray: 4 8; animation: flow 1s linear infinite; }
+
+/* slow sun glow in the hero */
+@keyframes breathe {
+  0%, 100% { transform: scale(1); opacity: .9; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+.breathe { transform-box: fill-box; transform-origin: center; animation: breathe 5s ease-in-out infinite; }
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.rise { animation: rise .45s cubic-bezier(.2, .7, .2, 1) both; }
+
+/* ---------- SweetAlert-style popup ---------- */
+@keyframes alert-pop {
+  0% { opacity: 0; transform: scale(.7); }
+  45% { opacity: 1; transform: scale(1.04); }
+  80% { transform: scale(.98); }
+  100% { transform: scale(1); }
+}
+@keyframes alert-fade { from { opacity: 0; } }
+dialog.alert-pop[open] { animation: alert-pop .4s cubic-bezier(.2, .7, .2, 1); }
+dialog.alert-pop[open]::backdrop { animation: alert-fade .25s ease-out; }
+
+@keyframes alert-icon-in {
+  0% { transform: scale(.4) rotate(-12deg); opacity: 0; }
+  60% { transform: scale(1.12) rotate(4deg); opacity: 1; }
+  100% { transform: none; }
+}
+.alert-icon { animation: alert-icon-in .55s cubic-bezier(.2, .7, .2, 1) both; }
+
+@keyframes alert-stroke { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.alert-ring { stroke-dasharray: 1; animation: alert-stroke .5s ease-out both; }
+.alert-draw { stroke-dasharray: 1; animation: alert-stroke .4s .35s ease-out both; }
+.alert-draw-x path { stroke-dasharray: 1; animation: alert-stroke .3s .35s ease-out both; }
+.alert-draw-x path:last-child { animation-delay: .5s; }
+
+@keyframes alert-shake {
+  0%, 100% { transform: none; }
+  20%, 60% { transform: rotate(-9deg); }
+  40%, 80% { transform: rotate(9deg); }
+}
+.alert-mark { transform-box: view-box; transform-origin: 40px 40px; animation: alert-shake .5s .45s ease-in-out both; }
+
+@keyframes alert-rotate { to { transform: rotate(360deg); } }
+.alert-spin { transform-box: view-box; transform-origin: 40px 40px; animation: alert-rotate 1s linear infinite; }
+
 @media (prefers-reduced-motion: reduce) {
-  .pulse-dot { animation: none; }
+  .pulse-dot, .flow, .breathe, .rise { animation: none; }
+  dialog.alert-pop[open], dialog.alert-pop[open]::backdrop, .alert-icon, .alert-ring, .alert-draw,
+  .alert-draw-x path, .alert-mark { animation: none; }
+  .alert-spin { animation-duration: 3s; }
 }

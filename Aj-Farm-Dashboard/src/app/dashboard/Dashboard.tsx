@@ -1,17 +1,25 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import type { Channel, OnOff, Snapshot } from "@/lib/types";
+import type { Channel, DeviceInfo, OnOff, Snapshot } from "@/lib/types";
 import { logout } from "../login/actions";
 import { ago, bytes, duration, signal } from "./format";
-import { Banner, Bars, BoardLed, Card, CardHead, Dot, Empty, Leaf, Pill, Rows, Stat, toneColor, type Tone } from "./ui";
-import { ChannelsPanel, ChannelsSummary, configMatches, type ConfigPayload, type SlotStatus } from "./Channels";
+import {
+  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconHome, IconLink, IconWifi, Leaf, Ring,
+  Rows, SectionTitle, Sparkline, toneColor, type Tone,
+} from "./ui";
+import { SlotTiles, configMatches, type ConfigPayload, type SlotStatus } from "./Channels";
+import { WifiButton, WifiDialog } from "./WifiDialog";
+import { RestartButton } from "./RestartButton";
+import { LogoTile } from "../Brand";
 
 const STALE_MS = 35_000;      // board reports every 10 s; 3+ missed reports = stale
 const CMD_TIMEOUT_MS = 6_000; // how long to wait for the board to confirm a change
+const HISTORY = 60;           // points kept for the sparklines (~10 min at one report / 10 s)
 
 type Waiting = { expect: (ch: Channel) => boolean; timer: ReturnType<typeof setTimeout> };
+type History = { rssi: number[]; volt: number[] };
 
 /** "2026-12-01 14:05:09" from the board, moved forward by the time since that report. */
 function boardTime(local: string | undefined, infoAt: number | null, now: number): Date | null {
@@ -21,13 +29,23 @@ function boardTime(local: string | undefined, infoAt: number | null, now: number
   return new Date(d.getTime() + Math.max(0, now - infoAt));
 }
 
+function addPoint(h: History, info: DeviceInfo): History {
+  const push = (a: number[], v: number) => [...a, v].slice(-HISTORY);
+  return {
+    rssi: push(h.rssi, info.wifi.rssi),
+    volt: info.battery?.present ? push(h.volt, info.battery.voltage) : h.volt,
+  };
+}
+
 export function Dashboard({ user, initial }: { user: string; initial: Snapshot }) {
   const [snap, setSnap] = useState<Snapshot>(initial);
   const [live, setLive] = useState<"connecting" | "live" | "lost">("connecting");
   const [now, setNow] = useState(() => initial.serverTime);
   const [slotStatus, setSlotStatus] = useState<Record<number, SlotStatus>>({});
-  const [panelOpen, setPanelOpen] = useState(false);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [wifiOpen, setWifiOpen] = useState(false);
+  const [hist, setHist] = useState<History>(() =>
+    initial.device.info ? addPoint({ rssi: [], volt: [] }, initial.device.info) : { rssi: [], volt: [] });
+  const lastInfoAt = useRef(initial.device.infoAt);
   const waiting = useRef(new Map<number, Waiting>());
   const router = useRouter();
 
@@ -47,8 +65,13 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
       const next = JSON.parse(e.data) as Snapshot;
       setSnap(next);
       setLive("live");
+      const info = next.device.info;
+      if (info && next.device.infoAt !== lastInfoAt.current) {
+        lastInfoAt.current = next.device.infoAt;
+        setHist((h) => addPoint(h, info));
+      }
       // Clear any slot whose requested change the board has now confirmed
-      for (const ch of next.device.info?.channels ?? []) {
+      for (const ch of info?.channels ?? []) {
         const w = waiting.current.get(ch.id);
         if (w && w.expect(ch)) {
           clearTimeout(w.timer);
@@ -99,55 +122,69 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
   const onConfig = (id: number, cfg: ConfigPayload) =>
     send(id, { action: "config", ...cfg }, "Saving…", (ch) => configMatches(ch, cfg));
 
-  const openSlot = (id: number) => {
-    setPanelOpen(true);
-    setSelected(id);
-    requestAnimationFrame(() => document.getElementById("slots")?.scrollIntoView({ behavior: "smooth", block: "start" }));
-  };
-
   const { broker, device } = snap;
   const info = device.info;
   const fresh = device.infoAt !== null && now - device.infoAt < STALE_MS;
   const online = device.status === "online" && broker.connected;
   const deviceTone: Tone = !broker.connected ? "idle" : online ? (fresh ? "ok" : "warn") : device.status === "offline" ? "bad" : "idle";
   const deviceLabel = !broker.connected
-    ? "Unknown"
+    ? "Status unknown"
     : online
-      ? fresh ? "Online" : "Online, no recent data"
-      : device.status === "offline" ? "Offline" : "Waiting for board";
+      ? fresh ? "Board online" : "Online, no recent data"
+      : device.status === "offline" ? "Board offline" : "Waiting for board";
 
-  const sig = info ? signal(info.wifi.rssi) : null;
   const sinceInfo = device.infoAt ? (now - device.infoAt) / 1000 : 0;
+  const uptime = info ? info.device.uptimeSec + (fresh ? sinceInfo : 0) : 0;
   const bat = info?.battery;
   const channels = info?.channels;
   const onCount = channels?.filter((c) => c.state === "ON").length ?? 0;
   const bNow = boardTime(info?.time?.local, device.infoAt, now);
+  const linkTone: Tone = !broker.connected ? "bad" : live !== "live" ? "warn" : online ? "ok" : "warn";
 
   return (
-    <div className="flex-1">
-      {/* Header */}
-      <header className="sticky top-0 z-10 border-b border-line bg-surface/90 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5 font-semibold">
-            <span className="text-brand"><Leaf /></span>
-            AJ Farm Dashboard
-          </div>
-          <div className="order-3 flex w-full flex-wrap items-center gap-2 sm:order-none sm:ml-4 sm:w-auto">
-            <Pill tone={broker.connected ? "ok" : "bad"}>Broker {broker.connected ? "connected" : "disconnected"}</Pill>
-            <Pill tone={live === "live" ? "ok" : live === "lost" ? "warn" : "idle"}>
-              {live === "live" ? "Live" : live === "lost" ? "Reconnecting…" : "Connecting…"}
-            </Pill>
-          </div>
-          <div className="ml-auto flex items-center gap-3 text-sm">
-            <span className="hidden text-mute sm:inline">Signed in as <b className="text-ink">{user}</b></span>
-            <form action={logout}>
-              <button className="h-9 rounded-lg border border-line px-3 font-medium hover:bg-surface-2">Sign out</button>
-            </form>
+    <div className="flex-1 pb-24 lg:pb-0">
+      {/* ---------- Header ---------- */}
+      <header className="sticky top-0 z-20 px-3 pt-3 sm:px-6">
+        <div className="card-shadow mx-auto flex max-w-7xl items-center gap-2 rounded-2xl border border-line bg-surface/80 px-3 py-2 backdrop-blur-md sm:gap-3 sm:px-4">
+          <a href="#overview" className="flex items-center gap-2.5 font-semibold">
+            <LogoTile size={36} />
+            <span className="hidden leading-tight sm:block">
+              <span className="font-bold tracking-tight">AJ Farm</span>
+              <span className="block text-xs font-normal text-mute">Pilot console</span>
+            </span>
+          </a>
+
+          <nav className="ml-6 hidden items-center gap-1 text-sm lg:flex" aria-label="Sections">
+            {NAV.map((n) => (
+              <a key={n.href} href={n.href} className="rounded-lg px-3 py-1.5 text-mute transition hover:bg-surface-2 hover:text-ink">{n.label}</a>
+            ))}
+          </nav>
+
+          <div className="ml-auto flex items-center gap-2">
+            <span
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-line px-3 text-sm"
+              title={`Broker ${broker.connected ? "connected" : "disconnected"} · stream ${live}`}
+            >
+              <Dot tone={linkTone} />
+              <span className="hidden sm:inline">{!broker.connected ? "Broker down" : live === "live" ? "Live" : live === "lost" ? "Reconnecting…" : "Connecting…"}</span>
+            </span>
+            <WifiButton info={info} online={online} onClick={() => setWifiOpen(true)} />
+            <UserMenu user={user} />
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+      {wifiOpen && (
+        <WifiDialog
+          info={info}
+          online={online}
+          wifi={snap.wifi}
+          onClose={() => setWifiOpen(false)}
+          onUnauthorized={() => router.push("/login?next=/dashboard")}
+        />
+      )}
+
+      <main className="mx-auto max-w-7xl space-y-6 px-3 py-5 sm:px-6 sm:py-6">
         {!broker.connected && (
           <Banner tone="bad">
             The dashboard can&apos;t reach the MQTT broker at <code className="font-mono">{broker.url}</code>
@@ -160,75 +197,71 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
           </Banner>
         )}
 
-        {/* Top row: device status + battery + control LEDs */}
-        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
-          <Card className="md:col-span-2">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <p className="text-sm text-mute">{info?.device.name ?? "AJ Farm Pilot"}</p>
-                <h1 className="mt-1 flex items-center gap-3 text-4xl font-semibold tracking-tight">
-                  <Dot tone={deviceTone} big />
-                  {deviceLabel}
-                </h1>
-                <p className="mt-2 text-mute">
-                  Last report {ago(device.infoAt, now)}
-                  {info ? <> · firmware {info.device.firmware}</> : null}
-                </p>
-              </div>
-              {info && (
-                <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-right">
-                  <Stat label="Uptime" value={duration(info.device.uptimeSec + (fresh ? sinceInfo : 0))} />
-                  <Stat label="Signal" value={`${info.wifi.rssi} dBm`} />
-                  <Stat label="Battery" value={bat ? (bat.present ? `${bat.percent}%` : "USB") : "—"} />
-                </div>
-              )}
-            </div>
-
-            <div className="mt-6 grid gap-3 sm:grid-cols-3">
-              <BoardLed pin="GPIO 18" name="WiFi LED" on={online} note={online ? "WiFi connected" : "Unknown / off"} color="var(--ok)" />
-              <BoardLed pin="GPIO 19" name="MQTT LED" on={online} note={online ? "MQTT connected" : "Unknown / off"} color="#3b82f6" />
-              <BoardLed pin="3 slots" name="Control LEDs" on={online && onCount > 0} note={channels ? `${onCount} of ${channels.length} on` : "No data yet"} color="var(--bulb)" />
-            </div>
-
-            {!info && broker.connected && (
-              <p className="mt-5 rounded-lg bg-surface-2 px-4 py-3 text-sm text-mute">
-                No report from the board yet. Flash firmware 1.4 to the ESP32 and make sure it uses the same broker and topic base
-                (<code className="font-mono">{snap.topics.info}</code>).
-              </p>
-            )}
-          </Card>
-
-          <BatteryCard info={info} online={online} />
-
-          <ChannelsSummary channels={channels} online={online} open={panelOpen} onOpen={openSlot} />
+        {/* ---------- Overview ---------- */}
+        <div id="overview" className="grid scroll-mt-24 grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-12">
+          <FieldHero
+            className="md:col-span-2 lg:col-span-8 lg:row-span-2"
+            name={info?.device.name ?? "AJ Farm Pilot"}
+            tone={deviceTone}
+            label={deviceLabel}
+            online={online}
+            lastReport={ago(device.infoAt, now)}
+            firmware={info?.device.firmware}
+            clock={info?.time?.synced ? bNow : null}
+            tz={info?.time?.tz}
+            stats={[
+              { label: "Signal", value: info ? `${info.wifi.rssi} dBm` : "—", sub: info ? signal(info.wifi.rssi).label : "" },
+              { label: "Battery", value: bat ? (bat.present ? `${bat.percent}%` : "USB") : "—", sub: bat?.present ? `${bat.voltage.toFixed(2)} V` : "power" },
+              { label: "Uptime", value: info ? duration(uptime) : "—", sub: "since boot" },
+              { label: "Slots on", value: channels ? `${onCount}/${channels.length}` : "—", sub: "light slots" },
+            ]}
+            hint={!info && broker.connected
+              ? <>No report yet. Flash the firmware and check it uses topic <code className="font-mono">{snap.topics.info}</code>.</>
+              : null}
+          />
+          <BatteryCard className="lg:col-span-4" info={info} online={online} history={hist.volt} />
+          <SignalCard className="lg:col-span-4" info={info} online={online} history={hist.rssi} onOpen={() => setWifiOpen(true)} />
         </div>
 
-        {/* Control LED slots: manual + schedule */}
-        {panelOpen && channels && channels.length > 0 && (
-          <ChannelsPanel
-            channels={channels}
-            online={online}
-            selected={selected}
-            boardNow={bNow}
-            timeSynced={!!info?.time?.synced}
-            status={slotStatus}
-            onClose={() => { setPanelOpen(false); setSelected(null); }}
-            onManual={onManual}
-            onConfig={onConfig}
-          />
-        )}
+        {/* ---------- Slots ---------- */}
+        <SectionTitle
+          id="slots"
+          kicker="Control"
+          title="Light slots"
+          right={channels ? <span className="text-sm text-mute">{onCount} of {channels.length} on</span> : null}
+        />
+        <SlotTiles
+          channels={channels}
+          online={online}
+          boardNow={bNow}
+          timeSynced={!!info?.time?.synced}
+          status={slotStatus}
+          onManual={onManual}
+          onConfig={onConfig}
+        />
 
-        {/* Details */}
-        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+        {/* ---------- Network & device ---------- */}
+        <SectionTitle id="network" kicker="System" title="Network & device" />
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <LinkCard className="md:col-span-2 xl:col-span-1" snap={snap} online={online} now={now} fresh={fresh} sinceInfo={sinceInfo} />
+
           <Card>
-            <CardHead title="WiFi" right={info ? <span className="font-mono text-sm">{info.wifi.ssid}</span> : null} />
-            {info && sig ? (
+            <CardHead
+              title="WiFi"
+              icon={<IconWifi />}
+              right={
+                <button onClick={() => setWifiOpen(true)} className="h-8 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2">
+                  Change
+                </button>
+              }
+            />
+            {info ? (
               <>
-                <div className="mb-4 flex items-end gap-4">
-                  <Bars n={sig.bars} tone={sig.tone} />
-                  <div>
-                    <p className="text-2xl font-semibold">{sig.label}</p>
-                    <p className="text-sm text-mute">{info.wifi.rssi} dBm · channel {info.wifi.channel}</p>
+                <div className="mb-3 flex items-center gap-4 rounded-2xl bg-surface-2 px-4 py-3">
+                  <Bars n={signal(info.wifi.rssi).bars} tone={signal(info.wifi.rssi).tone} />
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold">{info.wifi.ssid}</p>
+                    <p className="text-sm text-mute">{signal(info.wifi.rssi).label} · {info.wifi.rssi} dBm · ch {info.wifi.channel}</p>
                   </div>
                 </div>
                 <Rows rows={[
@@ -245,100 +278,289 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
           </Card>
 
           <Card>
-            <CardHead title="MQTT" />
-            <p className="mb-2 text-sm font-medium text-mute">Board</p>
-            {info ? (
-              <Rows rows={[
-                ["Broker", `${info.mqtt.broker}:${info.mqtt.port}`],
-                ["Client ID", info.mqtt.clientId],
-                ["Connected for", duration(info.mqtt.connectedSec + (fresh ? sinceInfo : 0))],
-                ["Connections since boot", String(info.mqtt.connectCount)],
-              ]} />
-            ) : <Empty />}
-            <p className="mb-2 mt-5 text-sm font-medium text-mute">Dashboard</p>
-            <Rows rows={[
-              ["Broker", broker.url],
-              ["Status", broker.connected ? "Connected" : "Disconnected"],
-              ["Connected for", broker.since ? duration((now - broker.since) / 1000) : "—"],
-            ]} />
-          </Card>
-
-          <Card className="md:col-span-2 xl:col-span-1">
-            <CardHead title="Device" />
+            <CardHead
+              title="Device"
+              icon={<IconChip />}
+              right={<RestartButton info={info} infoAt={device.infoAt} online={online} onUnauthorized={() => router.push("/login?next=/dashboard")} />}
+            />
             {info ? (
               <Rows rows={[
                 ["Chip", `${info.device.chip} @ ${info.device.cpuMhz} MHz`],
                 ["Firmware", info.device.firmware],
                 ["Free memory", bytes(info.device.freeHeap)],
-                ["Uptime", duration(info.device.uptimeSec + (fresh ? sinceInfo : 0))],
+                ["Uptime", duration(uptime)],
                 ["Board clock", info.time?.synced && bNow ? `${bNow.toLocaleString("en-IN", { hour12: false })} (${info.time.tz})` : "Not set"],
                 ["Device ID", info.device.id],
               ]} />
             ) : <Empty />}
-            <p className="mb-2 mt-5 text-sm font-medium text-mute">Topics</p>
-            <Rows rows={[
-              ["Status", snap.topics.status],
-              ["Info", snap.topics.info],
-              ["Slot command", snap.topics.channelSet],
-              ["Slot config", snap.topics.channelConfig],
-            ]} />
+            <details className="group mt-4 rounded-2xl bg-surface-2 px-4 py-2 text-sm">
+              <summary className="cursor-pointer list-none py-1 font-medium text-mute group-open:text-ink">
+                <span className="inline-block transition group-open:rotate-90">›</span> MQTT topics
+              </summary>
+              <Rows rows={[
+                ["Status", snap.topics.status],
+                ["Info", snap.topics.info],
+                ["Slot command", snap.topics.channelSet],
+                ["Slot config", snap.topics.channelConfig],
+              ]} />
+            </details>
           </Card>
         </div>
+
+        <p className="pb-2 text-center text-xs text-mute">AJ Farm Pilot · updates live over MQTT</p>
       </main>
+
+      {/* ---------- Mobile bottom bar ---------- */}
+      <nav
+        aria-label="Sections"
+        className="card-shadow fixed inset-x-3 bottom-3 z-20 grid grid-cols-4 rounded-2xl border border-line bg-surface/90 p-1.5 backdrop-blur-md lg:hidden"
+        style={{ paddingBottom: "max(.375rem, env(safe-area-inset-bottom))" }}
+      >
+        {NAV.map((n) => (
+          <a key={n.href} href={n.href} className="flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium text-mute active:bg-surface-2">
+            {n.icon}
+            {n.label}
+          </a>
+        ))}
+        <button onClick={() => setWifiOpen(true)} className="flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium text-mute active:bg-surface-2">
+          <IconWifi />
+          WiFi
+        </button>
+      </nav>
     </div>
   );
 }
 
-/* ---------- battery ---------- */
+const NAV = [
+  { href: "#overview", label: "Overview", icon: <IconHome /> },
+  { href: "#slots", label: "Slots", icon: <IconBulb /> },
+  { href: "#network", label: "Network", icon: <IconLink /> },
+];
 
-function BatteryCard({ info, online }: { info: Snapshot["device"]["info"]; online: boolean }) {
+/* ---------- user menu ---------- */
+
+function UserMenu({ user }: { user: string }) {
+  return (
+    <details className="relative">
+      <summary
+        aria-label="Account"
+        className="grid h-9 w-9 cursor-pointer list-none place-items-center rounded-full bg-leaf/20 text-sm font-semibold uppercase text-brand [&::-webkit-details-marker]:hidden"
+      >
+        {user.slice(0, 1)}
+      </summary>
+      <div className="card-shadow absolute right-0 mt-2 w-52 rounded-2xl border border-line bg-surface p-2 text-sm">
+        <p className="px-3 py-2 text-mute">Signed in as <b className="text-ink">{user}</b></p>
+        <form action={logout}>
+          <button className="w-full rounded-xl px-3 py-2 text-left font-medium hover:bg-surface-2">Sign out</button>
+        </form>
+      </div>
+    </details>
+  );
+}
+
+/* ---------- hero: sky over a field ---------- */
+
+function FieldHero({
+  className, name, tone, label, online, lastReport, firmware, clock, tz, stats, hint,
+}: {
+  className: string;
+  name: string;
+  tone: Tone;
+  label: string;
+  online: boolean;
+  lastReport: string;
+  firmware?: string;
+  clock: Date | null;
+  tz?: string;
+  stats: { label: string; value: string; sub: string }[];
+  hint: ReactNode;
+}) {
+  const sky = online
+    ? "linear-gradient(165deg, #0f3d26 0%, #1f6a3c 45%, #6fae3a 100%)"
+    : "linear-gradient(165deg, #1d2329 0%, #323c45 55%, #56606a 100%)";
+  return (
+    <section
+      className={`card-shadow relative isolate flex min-h-[22rem] flex-col overflow-hidden rounded-[2rem] p-5 text-white sm:p-7 ${className}`}
+      style={{ background: sky, transition: "background .8s" }}
+    >
+      {/* scene */}
+      <svg className="absolute inset-0 -z-10 h-full w-full" viewBox="0 0 800 400" preserveAspectRatio="xMidYMax slice" aria-hidden>
+        <g className={online ? "breathe" : ""}>
+          <circle cx="470" cy="215" r="70" fill={online ? "#ffd24a" : "#cfd6dc"} opacity=".14" />
+          <circle cx="470" cy="215" r="38" fill={online ? "#ffd24a" : "#cfd6dc"} opacity={online ? ".85" : ".3"} />
+        </g>
+        <path d="M0 300 C160 250 300 270 420 285 S680 250 800 270 V400 H0Z" fill="#000" opacity=".12" />
+        <path d="M0 335 C180 300 360 320 520 330 S720 310 800 320 V400 H0Z" fill="#000" opacity=".2" />
+        {Array.from({ length: 13 }).map((_, i) => (
+          <path key={i} d={`M${400 + (i - 6) * 26} 330 L${400 + (i - 6) * 150} 400`} stroke="#fff" strokeOpacity=".08" strokeWidth="3" />
+        ))}
+      </svg>
+
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm text-white/70">{name}</p>
+          <h1 className="mt-1 flex items-center gap-3 text-3xl font-semibold tracking-tight sm:text-5xl">
+            <span className="grid h-5 w-5 place-items-center rounded-full bg-white/15"><Dot tone={tone} big /></span>
+            {label}
+          </h1>
+          <p className="mt-2 text-sm text-white/75">
+            Last report {lastReport}{firmware ? <> · firmware {firmware}</> : null}
+          </p>
+        </div>
+        <div className="text-left sm:text-right">
+          <p className="font-mono text-3xl font-semibold tabular-nums sm:text-4xl">
+            {clock ? clock.toTimeString().slice(0, 8) : "--:--:--"}
+          </p>
+          <p className="text-sm text-white/70">
+            {clock ? `${clock.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })} · ${tz ?? ""}` : "Board clock not set"}
+          </p>
+        </div>
+      </div>
+
+      {hint && <p className="mt-4 rounded-xl bg-black/20 px-4 py-3 text-sm text-white/85">{hint}</p>}
+
+      <div className="mt-auto grid grid-cols-2 gap-2 pt-8 sm:grid-cols-4 sm:gap-3">
+        {stats.map((s) => (
+          <div key={s.label} className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-xs uppercase tracking-wider text-white/65">{s.label}</p>
+            <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{s.value}</p>
+            <p className="truncate text-xs text-white/65">{s.sub || " "}</p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/* ---------- gauges ---------- */
+
+function BatteryCard({ className, info, online, history }: { className: string; info: DeviceInfo | null; online: boolean; history: number[] }) {
   const bat = info?.battery;
   const pct = bat?.present ? Math.max(0, Math.min(100, bat.percent)) : 0;
   const tone: Tone = !bat || !bat.present || !online ? "idle" : pct <= 20 ? "bad" : pct <= 50 ? "warn" : "ok";
   const label = !info
     ? "Waiting for board"
-    : !bat
-      ? "Needs firmware 1.2+"
-      : !bat.present
-        ? "No battery (USB power)"
-        : pct <= 20 ? "Low, replace soon" : pct <= 50 ? "Half" : "Good";
+    : !bat ? "Needs firmware 1.2+"
+      : !bat.present ? "No battery · on USB power"
+        : pct <= 20 ? "Low, replace soon" : pct <= 50 ? "Half charged" : "Good";
 
   return (
-    <Card className="flex flex-col">
-      <div className="flex items-center justify-between">
-        <h2 className="font-semibold">Battery</h2>
-        <span className="text-sm text-mute">{bat ? `GPIO ${bat.pin}` : "9V"}</span>
+    <Card className={`flex flex-col ${className}`}>
+      <CardHead title="Battery" icon={<IconBolt />} right={<span className="text-xs text-mute">{bat ? `GPIO ${bat.pin}` : "9 V"}</span>} />
+      <div className="flex items-center gap-5">
+        <Ring value={pct / 100} color={toneColor[tone]} size={112} stroke={11}>
+          <span>
+            <span className="block text-2xl font-semibold tabular-nums" style={{ color: bat?.present ? toneColor[tone] : undefined }}>
+              {bat?.present ? `${pct}%` : "—"}
+            </span>
+            <span className="text-xs text-mute">{bat?.present ? `${bat.voltage.toFixed(2)} V` : "no battery"}</span>
+          </span>
+        </Ring>
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">{label}</p>
+          <p className="mt-1 text-xs text-mute">Estimated from voltage. Full ≈ 9.5 V, empty ≈ 7.0 V.</p>
+        </div>
       </div>
-
-      <div className="my-4 flex flex-1 items-center justify-center">
-        <BatteryIcon pct={pct} color={toneColor[tone]} empty={!bat?.present} />
+      <div className="mt-4">
+        <Sparkline data={history} color={toneColor[tone === "idle" ? "ok" : tone]} label="voltage" />
       </div>
-
-      <p className="text-center text-4xl font-semibold tabular-nums" style={{ color: bat?.present ? toneColor[tone] : undefined }}>
-        {bat?.present ? `${pct}%` : "—"}
-      </p>
-      <p className="mt-1 text-center text-mute">
-        {bat?.present ? `${bat.voltage.toFixed(2)} V · ` : ""}{label}
-      </p>
-      {bat?.present && (
-        <p className="mt-3 text-center text-xs text-mute">Estimated from voltage. Full ≈ 9.5 V, empty ≈ 7.0 V.</p>
-      )}
     </Card>
   );
 }
 
-function BatteryIcon({ pct, color, empty }: { pct: number; color: string; empty: boolean }) {
-  const inner = 136; // usable height inside the case
-  const h = Math.round((inner * pct) / 100);
+function SignalCard({
+  className, info, online, history, onOpen,
+}: { className: string; info: DeviceInfo | null; online: boolean; history: number[]; onOpen: () => void }) {
+  const sig = info ? signal(info.wifi.rssi) : null;
+  const tone: Tone = online && sig ? sig.tone : "idle";
+  const value = info ? (info.wifi.rssi + 100) / 60 : 0;   // -100 dBm = empty, -40 dBm = full
+
   return (
-    <svg width="90" height="170" viewBox="0 0 90 170" role="img" aria-label={empty ? "No battery" : `${pct}% charged`}>
-      <rect x="30" y="2" width="30" height="12" rx="3" fill="var(--line)" />
-      <rect x="6" y="12" width="78" height="154" rx="12" fill="none" stroke="var(--line)" strokeWidth="4" />
-      <rect x="15" y={21 + (inner - h)} width="60" height={h} rx="6" fill={color} style={{ transition: "all .5s" }} />
-      {[1, 2, 3].map((i) => (
-        <line key={i} x1="15" x2="75" y1={21 + (inner * i) / 4} y2={21 + (inner * i) / 4} stroke="var(--surface)" strokeWidth="3" />
-      ))}
-      {empty && <path d="M30 70h30M45 55l-12 30h24l-12 30" stroke="var(--mute)" strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" />}
-    </svg>
+    <Card className={`flex flex-col ${className}`}>
+      <CardHead title="Signal" icon={<IconWifi />} right={<button onClick={onOpen} className="text-xs font-medium text-brand hover:underline">Networks</button>} />
+      <div className="flex items-center gap-5">
+        <Ring value={value} color={toneColor[tone]} size={112} stroke={11}>
+          <span>
+            <span className="block text-2xl font-semibold tabular-nums" style={{ color: sig ? toneColor[tone] : undefined }}>{info ? info.wifi.rssi : "—"}</span>
+            <span className="text-xs text-mute">dBm</span>
+          </span>
+        </Ring>
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">{sig ? sig.label : "No data"}</p>
+          <p className="mt-1 truncate text-xs text-mute">{info ? `${info.wifi.ssid} · channel ${info.wifi.channel}` : "Waiting for the board"}</p>
+        </div>
+      </div>
+      <div className="mt-4">
+        <Sparkline data={history} color={toneColor[tone === "idle" ? "ok" : tone]} label="signal" />
+      </div>
+    </Card>
+  );
+}
+
+/* ---------- connection diagram ---------- */
+
+function LinkCard({
+  className, snap, online, now, fresh, sinceInfo,
+}: { className: string; snap: Snapshot; online: boolean; now: number; fresh: boolean; sinceInfo: number }) {
+  const { broker, device } = snap;
+  const info = device.info;
+  return (
+    <Card className={className}>
+      <CardHead title="MQTT link" icon={<IconLink />} />
+      <div className="mb-5 flex items-center rounded-2xl bg-surface-2 px-3 py-4">
+        <Node label="Board" sub={info ? info.wifi.ip : "—"} on={online} icon={<IconChip />} />
+        <Wire on={online} />
+        <Node label="Broker" sub={info ? info.mqtt.broker : broker.url.replace(/^\w+:\/\//, "")} on={broker.connected} icon={<IconLink />} />
+        <Wire on={broker.connected} />
+        <Node label="Dashboard" sub="this server" on icon={<Leaf />} />
+      </div>
+      <div className="grid gap-x-6 sm:grid-cols-2 xl:grid-cols-1">
+        <div>
+          <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-mute">Board</p>
+          {info ? (
+            <Rows rows={[
+              ["Broker", `${info.mqtt.broker}:${info.mqtt.port}`],
+              ["Connected for", duration(info.mqtt.connectedSec + (fresh ? sinceInfo : 0))],
+              ["Connections", String(info.mqtt.connectCount)],
+            ]} />
+          ) : <Empty />}
+        </div>
+        <div className="mt-4 sm:mt-0 xl:mt-4">
+          <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-mute">Dashboard</p>
+          <Rows rows={[
+            ["Status", broker.connected ? "Connected" : "Disconnected"],
+            ["Connected for", broker.since ? duration((now - broker.since) / 1000) : "—"],
+          ]} />
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function Node({ label, sub, on, icon }: { label: string; sub: string; on: boolean; icon: ReactNode }) {
+  return (
+    <div className="flex w-20 shrink-0 flex-col items-center text-center sm:w-24">
+      <span
+        className="grid h-11 w-11 place-items-center rounded-2xl border-2 bg-surface transition"
+        style={{ borderColor: on ? "var(--ok)" : "var(--line)", color: on ? "var(--ok)" : "var(--mute)" }}
+      >
+        {icon}
+      </span>
+      <span className="mt-1.5 text-xs font-semibold">{label}</span>
+      <span className="w-full truncate font-mono text-[10px] text-mute" title={sub}>{sub}</span>
+    </div>
+  );
+}
+
+function Wire({ on }: { on: boolean }) {
+  return (
+    <span className="relative -mt-9 flex h-4 w-0 min-w-3 flex-1 items-center" aria-hidden>
+      <svg width="100%" height="4" className="block">
+        <line x1="0" y1="2" x2="100%" y2="2" stroke={on ? "var(--ok)" : "var(--line)"} strokeWidth="3" strokeLinecap="round" className={on ? "flow" : ""} />
+      </svg>
+      {!on && (
+        <span className="absolute left-1/2 grid h-4 w-4 -translate-x-1/2 place-items-center rounded-full bg-bad text-[9px] font-bold text-white">✕</span>
+      )}
+    </span>
   );
 }

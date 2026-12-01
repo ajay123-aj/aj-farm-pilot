@@ -12,6 +12,12 @@
  *    <base>/ch/<n>/set      dashboard -> "ON"/"OFF"/"TOGGLE"   (slot must be in manual mode)
  *    <base>/ch/<n>/config   dashboard -> "mode=schedule;name=Pump;rules=d|06:00|06:30|127||" (see ChannelService.h)
  *    <base>/ch/<n>/state    board -> "ON"/"OFF"                            (retained)
+ *    <base>/wifi/scan       dashboard -> anything: scan for WiFi networks
+ *    <base>/wifi/networks   board -> scan result JSON
+ *    <base>/wifi/connect    dashboard -> "<ssid>" newline "<password>" (empty password = use saved one / open)
+ *    <base>/wifi/forget     dashboard -> "<ssid>" (remove a network added from the dashboard)
+ *    <base>/wifi/result     board -> {"action","ssid","ok","message"}
+ *    <base>/restart         dashboard -> "restart": reboot the board
  *
  *  Required library: "PubSubClient" by Nick O'Leary (Library Manager).
  */
@@ -25,7 +31,9 @@
 #include "src/network/wifi/WiFiManager.h"
 #include "src/network/mqtt/MqttManager.h"
 
-WiFiManager wifi(WIFI_SSID, WIFI_PASSWORD, WIFI_RETRY_INTERVAL_MS);
+static const WiFiCredential WIFI_LIST[] = WIFI_NETWORKS;
+WiFiManager wifi(WIFI_LIST, sizeof(WIFI_LIST) / sizeof(WIFI_LIST[0]),
+                 WIFI_RETRY_INTERVAL_MS, WIFI_CONNECT_TIMEOUT_MS, WIFI_VERIFY_MS);
 MqttManager mqtt(MQTT_BROKER, MQTT_PORT, MQTT_RETRY_INTERVAL_MS);
 
 LedService wifiLed(PIN_LED_WIFI);
@@ -34,6 +42,7 @@ BatteryService battery(PIN_BATTERY_ADC);
 ChannelService channels;
 
 unsigned long lastInfoPublish = 0;
+unsigned long restartAt = 0;   // millis() when a dashboard-requested reboot is due (0 = none)
 
 void publishChannelState(const Channel& c) {
   String topic = String(MQTT_TOPIC_CH_PREFIX) + c.id + "/state";
@@ -41,15 +50,48 @@ void publishChannelState(const Channel& c) {
 }
 
 void publishInfo() {
-  String json = DeviceInfoService::buildJson(mqtt, battery, channels);
+  // Re-assert "online" with every report: heals a stale retained "offline" (e.g. a last-will that
+  // the broker published late after a quick WiFi drop) within one report interval
+  if (!restartAt) mqtt.publish(MQTT_TOPIC_STATUS, "online", true);
+  String json = DeviceInfoService::buildJson(mqtt, wifi, battery, channels);
   if (!mqtt.publish(MQTT_TOPIC_INFO, json.c_str(), true)) {
     LOG("MAIN", "Info publish failed (%u bytes)", json.length());
   }
   lastInfoPublish = millis();
 }
 
+void handleWifiMessage(const String& topic, const String& payload) {
+  String err;
+  if (topic == MQTT_TOPIC_WIFI_SCAN) {
+    if (!wifi.requestScan(err)) wifi.queueResult("scan", "", false, err);
+  } else if (topic == MQTT_TOPIC_WIFI_CONNECT) {
+    int nl = payload.indexOf('\n');
+    String ssid = nl < 0 ? payload : payload.substring(0, nl);
+    String pass = nl < 0 ? "" : payload.substring(nl + 1);
+    // Result comes later (after the board has tried the network and is back on MQTT)
+    if (!wifi.requestJoin(ssid, pass, err)) wifi.queueResult("connect", ssid, false, err);
+  } else if (topic == MQTT_TOPIC_WIFI_FORGET) {
+    bool ok = wifi.forget(payload, err);
+    wifi.queueResult("forget", payload, ok, ok ? "Forgotten" : err);
+    if (ok) publishInfo();
+  }
+}
+
+void handleRestartMessage(const String& payload) {
+  if (payload != "restart") { LOG("MAIN", "Restart ignored: payload must be \"restart\""); return; }
+  if (restartAt) return;
+  LOG("MAIN", "Restart requested from dashboard, rebooting in %lu ms", RESTART_DELAY_MS);
+  // Tell the dashboard now instead of waiting for the broker to notice the dropped connection
+  mqtt.publish(MQTT_TOPIC_STATUS, "offline", true);
+  restartAt = millis() + RESTART_DELAY_MS;
+  if (!restartAt) restartAt = 1;
+}
+
 // Topic looks like "aj-farm-pilot/ch/2/set" or "aj-farm-pilot/ch/2/config"
 void handleMessage(const String& topic, const String& payload) {
+  if (topic.startsWith(MQTT_TOPIC_BASE "/wifi/")) { handleWifiMessage(topic, payload); return; }
+  if (topic == MQTT_TOPIC_RESTART) { handleRestartMessage(payload); return; }
+
   const String prefix = MQTT_TOPIC_CH_PREFIX;
   if (!topic.startsWith(prefix)) return;
 
@@ -86,6 +128,10 @@ void setup() {
 
   mqtt.subscribe(MQTT_TOPIC_CH_SET);
   mqtt.subscribe(MQTT_TOPIC_CH_CONFIG);
+  mqtt.subscribe(MQTT_TOPIC_WIFI_SCAN);
+  mqtt.subscribe(MQTT_TOPIC_WIFI_CONNECT);
+  mqtt.subscribe(MQTT_TOPIC_WIFI_FORGET);
+  mqtt.subscribe(MQTT_TOPIC_RESTART);
   mqtt.onMessage(handleMessage);
   mqtt.onConnected([]() {
     for (uint8_t i = 0; i < channels.count(); i++) publishChannelState(channels.get(i));
@@ -100,6 +146,17 @@ void setup() {
 }
 
 void loop() {
+  if (restartAt && (long)(millis() - restartAt) >= 0) {
+    LOG("MAIN", "Restarting now");
+    // Clean MQTT disconnect: without it the broker keeps the old session and publishes its
+    // last-will "offline" when the rebooted board reconnects - possibly AFTER the new "online",
+    // which leaves the dashboard showing a running board as offline.
+    mqtt.disconnectClean();
+    delay(100);
+    Serial.flush();
+    ESP.restart();
+  }
+
   wifi.loop();
   bool wifiUp = wifi.isConnected();
 
@@ -112,7 +169,13 @@ void loop() {
   battery.loop();        // GPIO 34, every 2 s
   channels.loop();       // schedules, every 1 s (works offline once the clock is set)
 
-  if (mqttUp && millis() - lastInfoPublish >= INFO_PUBLISH_INTERVAL_MS) {
-    publishInfo();
+  if (mqttUp) {
+    wifi.confirmOnline();   // a network picked on the dashboard is only saved once MQTT works on it
+
+    String out;
+    if (wifi.takeScanJson(out))   mqtt.publish(MQTT_TOPIC_WIFI_NETWORKS, out.c_str());
+    if (wifi.takeResultJson(out)) { mqtt.publish(MQTT_TOPIC_WIFI_RESULT, out.c_str()); publishInfo(); }
+
+    if (millis() - lastInfoPublish >= INFO_PUBLISH_INTERVAL_MS) publishInfo();
   }
 }

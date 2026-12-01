@@ -2,7 +2,7 @@ import "server-only";
 import { EventEmitter } from "node:events";
 import mqtt, { type MqttClient } from "mqtt";
 import { env, topics } from "./env";
-import type { ChannelMode, DeviceInfo, OnOff, ScheduleRule, Snapshot } from "./types";
+import type { ChannelMode, DeviceInfo, OnOff, ScheduleRule, Snapshot, WifiNetwork, WifiResult } from "./types";
 import { ruleToWire } from "./channels";
 
 /**
@@ -35,6 +35,7 @@ function createHub(): Hub {
   const state: Hub["state"] = {
     broker: { url: safeUrl(env.mqttUrl), connected: false, error: null, since: null },
     device: { status: "unknown", statusAt: null, info: null, infoAt: null },
+    wifi: { scan: null, result: null },
   };
   const changed = () => events.emit("update");
 
@@ -49,7 +50,7 @@ function createHub(): Hub {
 
   client.on("connect", () => {
     state.broker = { ...state.broker, connected: true, error: null, since: Date.now() };
-    client.subscribe([topics.status, topics.info], { qos: 1 });
+    client.subscribe([topics.status, topics.info, topics.wifiNetworks, topics.wifiResult], { qos: 1 });
     console.log(`[mqtt] connected to ${state.broker.url}`);
     changed();
   });
@@ -67,7 +68,7 @@ function createHub(): Hub {
     down(err.message);
   });
 
-  client.on("message", (topic, buf) => {
+  client.on("message", (topic, buf, packet) => {
     const msg = buf.toString().trim();
     const now = Date.now();
     if (topic === topics.status) {
@@ -78,8 +79,29 @@ function createHub(): Hub {
         const info = JSON.parse(msg) as DeviceInfo;
         state.device.info = info;
         state.device.infoAt = now;
+        // A live (not retained) report proves the board is up. The broker can publish a stale
+        // last-will "offline" after the board has already reconnected (session takeover after a
+        // reboot or a quick WiFi drop); without this the dashboard would show a running board
+        // as offline and disable its controls.
+        if (!packet.retain && state.device.status !== "online") {
+          state.device.status = "online";
+          state.device.statusAt = now;
+        }
       } catch {
         console.warn("[mqtt] bad info JSON:", msg.slice(0, 120));
+      }
+    } else if (topic === topics.wifiNetworks) {
+      try {
+        const { networks } = JSON.parse(msg) as { networks: WifiNetwork[] };
+        state.wifi = { ...state.wifi, scan: { at: now, networks } };
+      } catch {
+        console.warn("[mqtt] bad wifi scan JSON:", msg.slice(0, 120));
+      }
+    } else if (topic === topics.wifiResult) {
+      try {
+        state.wifi = { ...state.wifi, result: { ...(JSON.parse(msg) as WifiResult), at: now } };
+      } catch {
+        console.warn("[mqtt] bad wifi result JSON:", msg.slice(0, 120));
       }
     } else {
       return;
@@ -100,6 +122,7 @@ export function getSnapshot(): Snapshot {
   return {
     broker: { ...state.broker },
     device: { ...state.device },
+    wifi: { ...state.wifi },
     topics: {
       status: topics.status,
       info: topics.info,
@@ -130,4 +153,28 @@ export function sendChannelConfig(
 ): Promise<void> {
   const rules = cfg.rules.map(ruleToWire).join(",");
   return publish(topics.channelConfig(id), `mode=${cfg.mode};name=${cfg.name};rules=${rules}`);
+}
+
+/* ---------------- WiFi on the board ---------------- */
+
+/** Board scans for networks and answers on <base>/wifi/networks. */
+export function sendWifiScan(): Promise<void> {
+  return publish(topics.wifiScan, "scan");
+}
+
+/** Board switches to this network; saves it only if MQTT works there. Empty password = saved one / open network. */
+export function sendWifiConnect(ssid: string, password: string): Promise<void> {
+  return publish(topics.wifiConnect, `${ssid}\n${password}`);
+}
+
+/** Remove a network that was added from the dashboard. */
+export function sendWifiForget(ssid: string): Promise<void> {
+  return publish(topics.wifiForget, ssid);
+}
+
+/* ---------------- Board control ---------------- */
+
+/** Board reboots ~1 s later (not retained, so it cannot loop on reconnect). */
+export function sendRestart(): Promise<void> {
+  return publish(topics.restart, "restart");
 }
