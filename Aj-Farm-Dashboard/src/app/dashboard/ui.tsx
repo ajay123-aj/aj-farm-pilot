@@ -112,6 +112,54 @@ export function Bulb({ on, color, size = 56 }: { on: boolean; color: string; siz
   );
 }
 
+/** Pump drawing; the impeller spins and water drops fall when running. */
+export function PumpGlyph({ on, color, size = 56 }: { on: boolean; color: string; size?: number }) {
+  return (
+    <span className="relative grid shrink-0 place-items-center" style={{ width: size, height: size }}>
+      <span
+        className="absolute inset-0 rounded-full transition-opacity duration-500"
+        style={{ background: `radial-gradient(circle, ${color} 0%, transparent 70%)`, opacity: on ? 0.35 : 0 }}
+      />
+      <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 32 32" aria-hidden className="relative">
+        <circle cx="13" cy="15" r="8.5" fill="none" stroke={on ? color : "var(--mute)"} strokeWidth="1.8" />
+        <g className={on ? "spin" : ""} style={{ transformOrigin: "13px 15px" }}>
+          {[0, 120, 240].map((a) => (
+            <path key={a} d="M13 15 L13 9.2" stroke={on ? color : "var(--mute)"} strokeWidth="2.2" strokeLinecap="round" transform={`rotate(${a} 13 15)`} />
+          ))}
+        </g>
+        <path d="M21.5 15H27v4" fill="none" stroke={on ? color : "var(--mute)"} strokeWidth="1.8" strokeLinecap="round" />
+        {on && (
+          <path className="drip" d="M27 22.5c-1 1.3-1.5 2.1-1.5 2.8a1.5 1.5 0 0 0 3 0c0-.7-.5-1.5-1.5-2.8Z" fill={color} />
+        )}
+      </svg>
+    </span>
+  );
+}
+
+/** Water tank with a fill level (0..1, or null when there is no reading). */
+export function TankGlyph({ level, color = "var(--water)", width = 96, height = 120 }: { level: number | null; color?: string; width?: number; height?: number }) {
+  const v = level === null ? 0 : Math.max(0, Math.min(1, level));
+  const inner = height - 16;
+  const h = inner * v;
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={level === null ? "No tank reading" : `Tank ${Math.round(v * 100)}% full`}>
+      <defs>
+        <clipPath id="tank-clip"><rect x="8" y="8" width={width - 16} height={inner} rx="10" /></clipPath>
+      </defs>
+      <rect x="8" y="8" width={width - 16} height={inner} rx="10" fill="var(--surface-2)" />
+      <g clipPath="url(#tank-clip)">
+        <g style={{ transform: `translateY(${8 + inner - h}px)`, transition: "transform .9s cubic-bezier(.2,.7,.2,1)" }}>
+          <path className="wave" d={`M-40 4 Q-30 0 -20 4 T0 4 T20 4 T40 4 T60 4 T80 4 T100 4 T120 4 T140 4 V${inner + 10} H-40Z`} fill={color} opacity=".9" />
+        </g>
+      </g>
+      <rect x="8" y="8" width={width - 16} height={inner} rx="10" fill="none" stroke="var(--line)" strokeWidth="2" />
+      {[0.25, 0.5, 0.75].map((t) => (
+        <line key={t} x1={width - 8} x2={width - 16} y1={8 + inner * (1 - t)} y2={8 + inner * (1 - t)} stroke="var(--mute)" strokeOpacity=".5" strokeWidth="1.5" />
+      ))}
+    </svg>
+  );
+}
+
 /** Accessible on/off switch. */
 export function Switch({
   checked, onChange, disabled, label, color = "var(--ok)",
@@ -208,4 +256,7 @@ export const IconLink = () => <svg {...ic}><path d="M9 15l6-6M10 6.5l1-1a4.2 4.2
 export const IconChip = () => <svg {...ic}><rect x="6" y="6" width="12" height="12" rx="2" /><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" /></svg>;
 export const IconBolt = () => <svg {...ic}><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" /></svg>;
 export const IconHome = () => <svg {...ic}><path d="M3 11 12 4l9 7M5 10v10h14V10" /></svg>;
+export const IconDrop = () => <svg {...ic}><path d="M12 3c-3.5 4.6-6 8-6 11a6 6 0 0 0 12 0c0-3-2.5-6.4-6-11Z" /></svg>;
+export const IconPlug = () => <svg {...ic}><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8ZM12 17v4" /></svg>;
+export const IconLeafSave = () => <svg {...ic}><path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14Z" /><path d="M5 19l6-6" /></svg>;
 export const IconBulb = () => <svg {...ic}><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4.9 1 .9 1.6V16h5.2v-.5c0-.6.3-1.2.9-1.6A6 6 0 0 0 12 3Z" /></svg>;

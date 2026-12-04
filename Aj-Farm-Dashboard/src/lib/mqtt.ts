@@ -2,7 +2,7 @@ import "server-only";
 import { EventEmitter } from "node:events";
 import mqtt, { type MqttClient } from "mqtt";
 import { env, topics } from "./env";
-import type { ChannelMode, DeviceInfo, OnOff, ScheduleRule, Snapshot, WifiNetwork, WifiResult } from "./types";
+import type { AutomationInput, ChannelMode, DeviceInfo, OnOff, ScheduleRule, Snapshot, WifiNetwork, WifiResult } from "./types";
 import { ruleToWire } from "./channels";
 
 /**
@@ -128,6 +128,7 @@ export function getSnapshot(): Snapshot {
       info: topics.info,
       channelSet: topics.channelSet(0).replace("/0/", "/<n>/"),
       channelConfig: topics.channelConfig(0).replace("/0/", "/<n>/"),
+      automation: topics.automation,
     },
     serverTime: Date.now(),
   };
@@ -170,6 +171,19 @@ export function sendWifiConnect(ssid: string, password: string): Promise<void> {
 /** Remove a network that was added from the dashboard. */
 export function sendWifiForget(ssid: string): Promise<void> {
   return publish(topics.wifiForget, ssid);
+}
+
+/* ---------------- Automation (power saving, tank, pumps) ---------------- */
+
+/** All settings in the board's "key=value;..." format, see AutomationService.h */
+export function sendAutomation(a: AutomationInput): Promise<void> {
+  const p = [
+    `ps=${a.ps ? 1 : 0}`, `psLimit=${a.psLimit}`, `psResume=${a.psResume}`,
+    `tankEmpty=${a.tankEmpty}`, `tankFull=${a.tankFull}`, `tankL=${a.tankL}`,
+    `fillStart=${a.fillStart}`, `fillStop=${a.fillStop}`, `dryRun=${a.dryRun}`,
+    `fillMax=${a.fillMax}`, `fillRest=${a.fillRest}`,
+  ];
+  return publish(topics.automation, p.join(";"));
 }
 
 /* ---------------- Board control ---------------- */

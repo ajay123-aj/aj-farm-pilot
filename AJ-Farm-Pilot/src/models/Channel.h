@@ -3,7 +3,9 @@
 #include <time.h>
 #include "../config/Config.h"
 
-enum class ChannelMode : uint8_t { Manual, Schedule };
+// Level: tank-fill pump only - runs from the tank level (start at fill-start %, stop at fill-stop %)
+enum class ChannelMode : uint8_t { Manual, Schedule, Level };
+enum class ChannelKind : uint8_t { Light, Drip, Fill };
 enum class RuleType : uint8_t { Daily, Once, Cycle };
 
 /*
@@ -32,9 +34,13 @@ struct ScheduleRule {
 struct Channel {
   uint8_t id;               // 1..CHANNEL_COUNT
   uint8_t pin;
+  ChannelKind kind = ChannelKind::Light;
   String name;
   ChannelMode mode = ChannelMode::Manual;
   bool on = false;          // current output state
+  bool want = false;        // what manual/schedule/level asks for (before safety blocks)
+  String block;             // why the output is forced off: "" | power-saving | tank-empty | tank-full | rest | no-sensor
+  unsigned long onSince = 0;  // millis() when the output last turned on
   bool manualOn = false;    // state to use in manual mode (saved)
   ScheduleRule rules[CHANNEL_MAX_RULES];
   uint8_t ruleCount = 0;

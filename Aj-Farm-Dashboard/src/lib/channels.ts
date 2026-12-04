@@ -1,7 +1,29 @@
 // Shared by the API route (server) and the dashboard (browser). Must match the firmware (Config.h, ChannelService).
-import type { ChannelMode, ScheduleRule } from "./types";
+import type { AutomationInput, AutomationSettings, ChannelBlock, ChannelKind, ChannelMode, ScheduleRule } from "./types";
 
-export const CHANNEL_COUNT = 3;
+export const CHANNEL_COUNT = 6;
+export const DRIP_ID = 5;
+export const FILL_ID = 6;
+
+export function kindOf(id: number): ChannelKind {
+  return id === DRIP_ID ? "drip" : id === FILL_ID ? "fill" : "light";
+}
+
+export function defaultName(id: number): string {
+  return id === DRIP_ID ? "Drip pump" : id === FILL_ID ? "Tank fill pump" : `Light ${id}`;
+}
+
+/** Short reason shown on a pump the board is holding off. */
+export function blockLabel(b: ChannelBlock | undefined): string {
+  switch (b) {
+    case "power-saving": return "Power saving: battery below limit";
+    case "tank-empty": return "Tank too low (dry-run guard)";
+    case "tank-full": return "Tank full";
+    case "rest": return "Resting after max run time";
+    case "no-sensor": return "No tank reading";
+    default: return "";
+  }
+}
 export const MAX_RULES = 6;
 export const NAME_MAX = 24;
 
@@ -49,7 +71,7 @@ export function daysLabel(mask: number): string {
 /** Characters the firmware uses as separators are removed. */
 export function cleanName(name: string, id: number): string {
   const n = name.replace(/[;,=|\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
-  return n || `Slot ${id}`;
+  return n || defaultName(id);
 }
 
 /* ---------------- time strings ---------------- */
@@ -140,8 +162,9 @@ function ruleError(r: ScheduleRule): string | null {
 }
 
 /** Returns an error message, or null if the config is valid. */
-export function validateConfig(c: ChannelConfigInput): string | null {
-  if (c.mode !== "manual" && c.mode !== "schedule") return "Mode must be manual or schedule.";
+export function validateConfig(c: ChannelConfigInput, id?: number): string | null {
+  if (c.mode !== "manual" && c.mode !== "schedule" && c.mode !== "level") return "Mode must be manual, schedule or level.";
+  if (c.mode === "level" && id !== undefined && id !== FILL_ID) return "Level mode is only for the tank-fill pump.";
   if (!Array.isArray(c.rules)) return "Schedule is missing.";
   if (c.rules.length > MAX_RULES) return `At most ${MAX_RULES} rules per slot.`;
   for (const [i, r] of c.rules.entries()) {
@@ -149,6 +172,40 @@ export function validateConfig(c: ChannelConfigInput): string | null {
     if (e) return `Rule ${i + 1}: ${e}`;
   }
   if (c.mode === "schedule" && c.rules.length === 0) return "Add at least one rule for schedule mode.";
+  return null;
+}
+
+/* ---------------- automation settings ---------------- */
+
+export function automationInput(a: AutomationSettings): AutomationInput {
+  return {
+    ps: a.powerSaving.enabled, psLimit: a.powerSaving.limit, psResume: a.powerSaving.resume,
+    tankEmpty: a.tank.emptyCm, tankFull: a.tank.fullCm, tankL: a.tank.litres,
+    fillStart: a.fill.start, fillStop: a.fill.stop, dryRun: a.drip.dryRun,
+    fillMax: a.fill.maxMin, fillRest: a.fill.restMin,
+  };
+}
+
+export const sameAutomation = (a: AutomationInput, b: AutomationInput) =>
+  (Object.keys(a) as (keyof AutomationInput)[]).every((k) => a[k] === b[k]);
+
+/** Same limits as the firmware (AutomationService::parse). */
+export function validateAutomation(a: AutomationInput): string | null {
+  const int = (v: unknown) => typeof v === "number" && Number.isInteger(v);
+  for (const k of ["psLimit", "psResume", "fillStart", "fillStop", "dryRun"] as const) {
+    if (!int(a[k]) || a[k] < 0 || a[k] > 100) return "Percent values must be 0-100.";
+  }
+  for (const k of ["tankEmpty", "tankFull"] as const) {
+    if (!int(a[k]) || a[k] < 20 || a[k] > 600) return "Tank distances must be 20-600 cm (the sensor can't see closer than 20 cm).";
+  }
+  for (const k of ["fillMax", "fillRest"] as const) {
+    if (!int(a[k]) || a[k] < 0 || a[k] > 1440) return "Minutes must be 0-1440.";
+  }
+  if (!int(a.tankL) || a.tankL < 0 || a.tankL > 1_000_000) return "Tank size must be 0-1,000,000 litres.";
+  if (typeof a.ps !== "boolean") return "Power saving must be on or off.";
+  if (a.psResume < a.psLimit) return "Resume % must be at or above the power-saving limit.";
+  if (a.fillStart >= a.fillStop) return "Fill start % must be below fill stop %.";
+  if (a.tankFull >= a.tankEmpty) return "Full-line distance must be smaller than the empty (bottom) distance.";
   return null;
 }
 

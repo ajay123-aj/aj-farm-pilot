@@ -7,6 +7,30 @@
 static const uint8_t PINS[CHANNEL_COUNT] = CHANNEL_PINS;
 static const char* PREF_NS = "ajf-ch";
 
+static ChannelKind kindOf(uint8_t id) {
+  if (id == CHANNEL_DRIP_ID) return ChannelKind::Drip;
+  if (id == CHANNEL_FILL_ID) return ChannelKind::Fill;
+  return ChannelKind::Light;
+}
+
+static const char* kindName(ChannelKind k) {
+  return k == ChannelKind::Drip ? "drip" : k == ChannelKind::Fill ? "fill" : "light";
+}
+
+static const char* modeName(ChannelMode m) {
+  return m == ChannelMode::Manual ? "manual" : m == ChannelMode::Schedule ? "schedule" : "level";
+}
+
+static inline uint8_t level(bool on) {
+  return (on ^ RELAY_ACTIVE_LOW) ? HIGH : LOW;
+}
+
+String ChannelService::defaultName(uint8_t id) {
+  if (id == CHANNEL_DRIP_ID) return "Drip pump";
+  if (id == CHANNEL_FILL_ID) return "Tank fill pump";
+  return "Light " + String(id);
+}
+
 static String hhmm(uint16_t m) {
   char b[6];
   snprintf(b, sizeof(b), "%02u:%02u", m / 60, m % 60);
@@ -57,13 +81,16 @@ void ChannelService::begin() {
     Channel& c = _ch[i];
     c.id = i + 1;
     c.pin = PINS[i];
-    c.name = "Slot " + String(c.id);
+    c.kind = kindOf(c.id);
+    c.name = defaultName(c.id);
+    digitalWrite(c.pin, level(false));   // set the OFF level first so the relay does not click at boot
     pinMode(c.pin, OUTPUT);
-    digitalWrite(c.pin, LOW);
     load(c);
-    if (c.mode == ChannelMode::Manual) write(c, c.manualOn, "restored");
-    LOG("CH", "Slot %u (GPIO %u) '%s' mode=%s rules=%u", c.id, c.pin, c.name.c_str(),
-        c.mode == ChannelMode::Manual ? "manual" : "schedule", c.ruleCount);
+    if (c.mode == ChannelMode::Level && c.kind != ChannelKind::Fill) c.mode = ChannelMode::Manual;
+    // Pumps never restart by themselves after a reboot in manual mode
+    if (c.kind != ChannelKind::Light && c.mode == ChannelMode::Manual) c.manualOn = false;
+    LOG("CH", "Ch %u (GPIO %u) '%s' %s mode=%s rules=%u", c.id, c.pin, c.name.c_str(),
+        kindName(c.kind), modeName(c.mode), c.ruleCount);
   }
 }
 
@@ -73,13 +100,36 @@ void ChannelService::loop() {
   if (millis() - _lastEval < 1000) return;
   _lastEval = millis();
 
-  if (!TimeService::synced()) return;   // no clock yet: leave schedule outputs as they are
+  bool clockOk = TimeService::synced();
   time_t now = time(nullptr);
+  for (auto& c : _ch) evaluate(c, clockOk, now);
+}
 
-  for (auto& c : _ch) {
-    if (c.mode != ChannelMode::Schedule) continue;
-    bool want = scheduleWants(c, now);
-    if (want != c.on) write(c, want, "schedule");
+void ChannelService::evaluate(Channel& c, bool clockOk, time_t now) {
+  bool want = c.want;
+  if (c.mode == ChannelMode::Manual) want = c.manualOn;
+  else if (c.mode == ChannelMode::Schedule && clockOk) want = scheduleWants(c, now);
+  // (schedule without a clock: keep the last wish)
+
+  String block;
+  if (_policy) _policy(c, want, block);   // level mode sets `want` here
+
+  bool notify = want != c.want || block != c.block;
+  c.want = want;
+  c.block = block;
+
+  if (block.length() && c.mode == ChannelMode::Manual && c.manualOn) {
+    // A manual pump that gets blocked stays off afterwards; it is not restarted by surprise
+    c.manualOn = false;
+    c.want = false;
+    save(c);
+  }
+
+  bool on = c.want && !block.length();
+  if (on != c.on) {
+    write(c, on, block.length() ? block.c_str() : modeName(c.mode));   // write() notifies
+  } else if (notify && _onChange) {
+    _onChange(c);
   }
 }
 
@@ -122,10 +172,11 @@ bool ChannelService::scheduleWants(const Channel& c, time_t now) const {
 
 void ChannelService::write(Channel& c, bool on, const char* why) {
   bool changed = c.on != on;
+  if (on && !c.on) c.onSince = millis();
   c.on = on;
-  digitalWrite(c.pin, on ? HIGH : LOW);
+  digitalWrite(c.pin, level(on));
   if (changed) {
-    LOG("CH", "Slot %u (GPIO %u) -> %s (%s)", c.id, c.pin, on ? "ON" : "OFF", why);
+    LOG("CH", "Ch %u (GPIO %u) -> %s (%s)", c.id, c.pin, on ? "ON" : "OFF", why);
     if (_onChange) _onChange(c);
   }
 }
@@ -140,7 +191,7 @@ Channel* ChannelService::find(uint8_t id) {
 bool ChannelService::manual(uint8_t id, const String& raw, String& err) {
   Channel* c = find(id);
   if (!c) { err = "no such slot"; return false; }
-  if (c->mode != ChannelMode::Manual) { err = "slot is in schedule mode"; return false; }
+  if (c->mode != ChannelMode::Manual) { err = "channel is not in manual mode"; return false; }
 
   String cmd = raw;
   cmd.trim();
@@ -151,9 +202,11 @@ bool ChannelService::manual(uint8_t id, const String& raw, String& err) {
   else if (cmd == "TOGGLE") on = !c->on;
   else { err = "unknown command"; return false; }
 
+  if (on && c->block.length()) { err = "blocked: " + c->block; return false; }
+
   c->manualOn = on;
   save(*c);
-  write(*c, on, "manual");
+  evaluate(*c, TimeService::synced(), time(nullptr));
   return true;
 }
 
@@ -163,13 +216,13 @@ bool ChannelService::configure(uint8_t id, const String& payload, String& err) {
 
   Channel next = *c;   // apply to a copy, commit only if everything parses
   if (!parseConfig(payload, next, err)) return false;
+  if (next.mode == ChannelMode::Level && next.kind != ChannelKind::Fill) { err = "level mode is only for the tank-fill pump"; return false; }
 
   bool toManual = next.mode == ChannelMode::Manual && c->mode != ChannelMode::Manual;
   *c = next;
   if (toManual) c->manualOn = c->on;   // switching to manual keeps the output as it is right now
   save(*c);
-  LOG("CH", "Slot %u configured: mode=%s name='%s' rules=%u", c->id,
-      c->mode == ChannelMode::Manual ? "manual" : "schedule", c->name.c_str(), c->ruleCount);
+  LOG("CH", "Ch %u configured: mode=%s name='%s' rules=%u", c->id, modeName(c->mode), c->name.c_str(), c->ruleCount);
 
   _lastEval = 0;          // re-evaluate schedule right away
   if (_onChange) _onChange(*c);
@@ -198,10 +251,11 @@ bool ChannelService::parseConfig(const String& payload, Channel& c, String& err)
     if (key == "mode") {
       if (val == "manual") c.mode = ChannelMode::Manual;
       else if (val == "schedule") c.mode = ChannelMode::Schedule;
-      else { err = "mode must be manual or schedule"; return false; }
+      else if (val == "level") c.mode = ChannelMode::Level;
+      else { err = "mode must be manual, schedule or level"; return false; }
     } else if (key == "name") {
       if (val.length() > 24) val = val.substring(0, 24);
-      c.name = val.length() ? val : "Slot " + String(c.id);
+      c.name = val.length() ? val : defaultName(c.id);
     } else if (key == "rules") {
       if (!parseRules(val, c, err)) return false;
     } else if (key == "windows") {
@@ -309,7 +363,7 @@ String ChannelService::ruleToWire(const ScheduleRule& r) const {
 
 String ChannelService::serialize(const Channel& c) const {
   String s = "mode=";
-  s += c.mode == ChannelMode::Manual ? "manual" : "schedule";
+  s += modeName(c.mode);
   s += ";name=" + c.name + ";rules=";
   for (uint8_t i = 0; i < c.ruleCount; i++) {
     if (i) s += ",";
@@ -352,9 +406,13 @@ String ChannelService::toJson() const {
     if (i) j += ",";
     j += "{\"id\":" + String(c.id);
     j += ",\"pin\":" + String(c.pin);
+    j += ",\"kind\":\"" + String(kindName(c.kind)) + "\"";
     j += ",\"name\":\"" + jsonEscape(c.name) + "\"";
     j += ",\"state\":\"" + String(c.on ? "ON" : "OFF") + "\"";
-    j += ",\"mode\":\"" + String(c.mode == ChannelMode::Manual ? "manual" : "schedule") + "\"";
+    j += ",\"mode\":\"" + String(modeName(c.mode)) + "\"";
+    j += ",\"want\":" + String(c.want ? "true" : "false");
+    j += ",\"block\":\"" + c.block + "\"";
+    if (c.on) j += ",\"onSec\":" + String((millis() - c.onSince) / 1000);
     j += ",\"rules\":[";
     for (uint8_t k = 0; k < c.ruleCount; k++) {
       const ScheduleRule& r = c.rules[k];

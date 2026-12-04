@@ -45,7 +45,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/channels/[id]">
         name: cleanName(String(body.name ?? ""), id),
         rules: body.rules.map((r) => normalizeRule(r)),
       };
-      const err = validateConfig(cfg);
+      const err = validateConfig(cfg, id);
       if (err) return Response.json({ error: err }, { status: 400 });
       await sendChannelConfig(id, cfg);
       return Response.json({ ok: true, config: cfg });

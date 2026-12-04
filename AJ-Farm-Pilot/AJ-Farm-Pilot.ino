@@ -1,10 +1,14 @@
 /*
  * AJ Farm Pilot - ESP32
  *
- *  GPIO 18      : LED ON when WiFi connected
- *  GPIO 19      : LED ON when MQTT connected
- *  GPIO 23/25/26: control LED slots 1/2/3 - manual or scheduled from AJ Farm Dashboard
- *  GPIO 34      : battery voltage (9V through 100k/33k divider)
+ *  GPIO 18          : LED ON when WiFi connected
+ *  GPIO 19          : LED ON when MQTT connected
+ *  GPIO 23/25/26/27 : relays - lights 1-4 (manual or scheduled from AJ Farm Dashboard)
+ *  GPIO 16          : relay - drip pump (manual / schedule, dry-run + power-saving guard)
+ *  GPIO 17          : relay - tank-fill pump (manual / schedule / level, overflow + max-run guard)
+ *  GPIO 34          : battery voltage (12 V through 100k/22k divider)
+ *  GPIO 35          : ZMPT101B - mains (light) present or not
+ *  GPIO 4 / 36      : JSN-SR04T tank level (Trig / Echo via 1k-2k divider)
  *
  *  MQTT topics (base = aj-farm-pilot, see src/config/Config.h):
  *    <base>/status          board -> "online"/"offline"                    (retained, last will)
@@ -17,6 +21,7 @@
  *    <base>/wifi/connect    dashboard -> "<ssid>" newline "<password>" (empty password = use saved one / open)
  *    <base>/wifi/forget     dashboard -> "<ssid>" (remove a network added from the dashboard)
  *    <base>/wifi/result     board -> {"action","ssid","ok","message"}
+ *    <base>/auto/config     dashboard -> "ps=1;psLimit=30;tankEmpty=150;..." (see AutomationService.h)
  *    <base>/restart         dashboard -> "restart": reboot the board
  *
  *  Required library: "PubSubClient" by Nick O'Leary (Library Manager).
@@ -27,6 +32,9 @@
 #include "src/services/BatteryService.h"
 #include "src/services/TimeService.h"
 #include "src/services/ChannelService.h"
+#include "src/services/GridService.h"
+#include "src/services/TankService.h"
+#include "src/services/AutomationService.h"
 #include "src/services/DeviceInfoService.h"
 #include "src/network/wifi/WiFiManager.h"
 #include "src/network/mqtt/MqttManager.h"
@@ -39,10 +47,14 @@ MqttManager mqtt(MQTT_BROKER, MQTT_PORT, MQTT_RETRY_INTERVAL_MS);
 LedService wifiLed(PIN_LED_WIFI);
 LedService mqttLed(PIN_LED_MQTT);
 BatteryService battery(PIN_BATTERY_ADC);
+GridService grid(PIN_GRID_ADC);
+TankService tank(PIN_TANK_TRIG, PIN_TANK_ECHO);
+AutomationService automation(battery, grid, tank);
 ChannelService channels;
 
 unsigned long lastInfoPublish = 0;
-unsigned long restartAt = 0;   // millis() when a dashboard-requested reboot is due (0 = none)
+unsigned long restartAt = 0;
+bool lastGrid = false, lastCharging = false, lastPs = false;   // millis() when a dashboard-requested reboot is due (0 = none)
 
 void publishChannelState(const Channel& c) {
   String topic = String(MQTT_TOPIC_CH_PREFIX) + c.id + "/state";
@@ -53,7 +65,7 @@ void publishInfo() {
   // Re-assert "online" with every report: heals a stale retained "offline" (e.g. a last-will that
   // the broker published late after a quick WiFi drop) within one report interval
   if (!restartAt) mqtt.publish(MQTT_TOPIC_STATUS, "online", true);
-  String json = DeviceInfoService::buildJson(mqtt, wifi, battery, channels);
+  String json = DeviceInfoService::buildJson(mqtt, wifi, battery, channels, grid, tank, automation);
   if (!mqtt.publish(MQTT_TOPIC_INFO, json.c_str(), true)) {
     LOG("MAIN", "Info publish failed (%u bytes)", json.length());
   }
@@ -91,6 +103,12 @@ void handleRestartMessage(const String& payload) {
 void handleMessage(const String& topic, const String& payload) {
   if (topic.startsWith(MQTT_TOPIC_BASE "/wifi/")) { handleWifiMessage(topic, payload); return; }
   if (topic == MQTT_TOPIC_RESTART) { handleRestartMessage(payload); return; }
+  if (topic == MQTT_TOPIC_AUTO_CONFIG) {
+    String err;
+    if (automation.configure(payload, err)) publishInfo();
+    else LOG("MAIN", "Automation config rejected: %s", err.c_str());
+    return;
+  }
 
   const String prefix = MQTT_TOPIC_CH_PREFIX;
   if (!topic.startsWith(prefix)) return;
@@ -120,6 +138,10 @@ void setup() {
   wifiLed.begin();
   mqttLed.begin();
   battery.begin();
+  grid.begin();
+  tank.begin();
+  automation.begin();
+  channels.setPolicy([](const Channel& c, bool& want, String& block) { automation.apply(c, want, block); });
   channels.begin();
 
   wifi.begin();
@@ -132,6 +154,7 @@ void setup() {
   mqtt.subscribe(MQTT_TOPIC_WIFI_CONNECT);
   mqtt.subscribe(MQTT_TOPIC_WIFI_FORGET);
   mqtt.subscribe(MQTT_TOPIC_RESTART);
+  mqtt.subscribe(MQTT_TOPIC_AUTO_CONFIG);
   mqtt.onMessage(handleMessage);
   mqtt.onConnected([]() {
     for (uint8_t i = 0; i < channels.count(); i++) publishChannelState(channels.get(i));
@@ -167,7 +190,10 @@ void loop() {
   mqttLed.set(mqttUp);   // GPIO 19
 
   battery.loop();        // GPIO 34, every 2 s
-  channels.loop();       // schedules, every 1 s (works offline once the clock is set)
+  grid.loop();           // GPIO 35, every 2 s
+  tank.loop();           // GPIO 4/36, every 1 s
+  automation.loop();     // power saving on/off
+  channels.loop();       // modes + safety blocks, every 1 s (works offline once the clock is set)
 
   if (mqttUp) {
     wifi.confirmOnline();   // a network picked on the dashboard is only saved once MQTT works on it
@@ -176,6 +202,9 @@ void loop() {
     if (wifi.takeScanJson(out))   mqtt.publish(MQTT_TOPIC_WIFI_NETWORKS, out.c_str());
     if (wifi.takeResultJson(out)) { mqtt.publish(MQTT_TOPIC_WIFI_RESULT, out.c_str()); publishInfo(); }
 
-    if (millis() - lastInfoPublish >= INFO_PUBLISH_INTERVAL_MS) publishInfo();
+    bool g = grid.present(), ch = automation.charging(), ps = automation.powerSaving();
+    bool flipped = g != lastGrid || ch != lastCharging || ps != lastPs;
+    lastGrid = g; lastCharging = ch; lastPs = ps;
+    if (flipped || millis() - lastInfoPublish >= INFO_PUBLISH_INTERVAL_MS) publishInfo();
   }
 }

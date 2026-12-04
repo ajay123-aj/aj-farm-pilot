@@ -1,15 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import type { Channel, ChannelMode, CycleRule, DailyRule, OnOff, OnceRule, ScheduleRule } from "@/lib/types";
+import type { AutomationSettings, Channel, ChannelMode, CycleRule, DailyRule, OnOff, OnceRule, ScheduleRule } from "@/lib/types";
 import {
-  DAYS, EVERY_DAY, MAX_RULES, NAME_MAX, UNITS, cleanName, describeRule, nextChange, normDateTime,
-  sameRules, splitSeconds, unitSec, validateConfig, type UnitKey,
+  DAYS, EVERY_DAY, MAX_RULES, NAME_MAX, UNITS, blockLabel, cleanName, describeRule, humanSeconds, kindOf, nextChange,
+  normDateTime, sameRules, splitSeconds, unitSec, validateConfig, type UnitKey,
 } from "@/lib/channels";
-import { Bulb, Switch } from "./ui";
+import { Bulb, PumpGlyph, Switch } from "./ui";
 
-const SLOT_COLORS = ["var(--bulb)", "#3b82f6", "#e5484d"];
+const SLOT_COLORS = ["var(--bulb)", "#3b82f6", "#e5484d", "#a855f7", "var(--water)", "var(--water)"];
 export const slotColor = (id: number) => SLOT_COLORS[(id - 1) % SLOT_COLORS.length];
+const MODE_LABEL: Record<ChannelMode, string> = { manual: "Manual", schedule: "Schedule", level: "Level" };
 
 export type SlotStatus = { pending: string | null; error: string | null };
 export type ConfigPayload = { mode: ChannelMode; name: string; rules: ScheduleRule[] };
@@ -45,10 +46,13 @@ function newRule(type: ScheduleRule["type"], now: Date): ScheduleRule {
 /* ---------------- slot tiles (quick control) ---------------- */
 
 export function SlotTiles({
-  channels, online, boardNow, timeSynced, status, onManual, onConfig,
+  channels, online, boardNow, timeSynced, status, onManual, onConfig, automation, emptyText, className,
 }: {
   channels: Channel[] | undefined;
   online: boolean;
+  automation?: AutomationSettings;
+  emptyText?: string;
+  className?: string;
   boardNow: Date | null;
   timeSynced: boolean;
   status: Record<number, SlotStatus>;
@@ -59,20 +63,24 @@ export function SlotTiles({
   if (list.length === 0) {
     return (
       <div className="card-shadow rounded-3xl border border-dashed border-line bg-surface px-6 py-10 text-center text-mute">
-        {online ? "Flash firmware 1.4 or newer to get the 3 slots." : "Waiting for the board to report its slots…"}
+        {emptyText ?? (online ? "Flash firmware 2.0 or newer to get these outputs." : "Waiting for the board to report…")}
       </div>
     );
   }
 
   return (
-    <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className={className ?? "grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-4"}>
       {list.map((c, i) => {
         const isOn = c.state === "ON";
         const color = slotColor(c.id);
         const st = status[c.id] ?? { pending: null, error: null };
-        const auto = c.mode === "schedule";
-        const next = auto && boardNow ? nextChange(c.rules ?? [], boardNow) : null;
+        const auto = c.mode !== "manual";
+        const kind = c.kind ?? kindOf(c.id);
+        const pump = kind !== "light";
+        const next = c.mode === "schedule" && boardNow ? nextChange(c.rules ?? [], boardNow) : null;
         const lit = online && isOn;
+        const blocked = online && !!c.block;
+        const fill = automation?.fill;
         return (
           <article
             key={c.id}
@@ -86,13 +94,13 @@ export function SlotTiles({
               style={{ background: `radial-gradient(circle, ${color}, transparent 70%)`, opacity: lit ? 0.22 : 0 }}
             />
             <div className="relative flex items-start gap-3">
-              <Bulb on={lit} color={color} />
+              {pump ? <PumpGlyph on={lit} color={color} /> : <Bulb on={lit} color={color} />}
               <div className="min-w-0 flex-1 pt-1">
                 <h3 className="truncate text-lg font-semibold">{c.name}</h3>
-                <p className="text-xs text-mute">Slot {c.id} · GPIO {c.pin}</p>
+                <p className="text-xs text-mute">{pump ? (kind === "drip" ? "Drip" : "Tank fill") : "Light"} · relay {c.id} · GPIO {c.pin}</p>
               </div>
               <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${auto ? "bg-info/12 text-info" : "bg-surface-2 text-mute"}`}>
-                {auto ? "Auto" : "Manual"}
+                {c.mode === "level" ? "Auto · level" : auto ? "Auto" : "Manual"}
               </span>
             </div>
 
@@ -102,26 +110,37 @@ export function SlotTiles({
                   {st.pending ?? (isOn ? "On" : "Off")}
                 </p>
                 <p className="mt-0.5 min-h-5 text-sm text-mute">
-                  {auto
-                    ? next ? <>Turns {next.on ? "on" : "off"} {whenLabel(next.at, boardNow!)}</> : `${c.rules?.length ?? 0} rule${c.rules?.length === 1 ? "" : "s"}, no upcoming change`
-                    : "Tap the switch to change"}
+                  {lit && pump && c.onSec !== undefined
+                    ? `Running for ${humanSeconds(Math.max(1, c.onSec))}`
+                    : c.mode === "level"
+                      ? fill ? `Starts at ${fill.start}%, stops at ${fill.stop}%` : "Runs from the tank level"
+                      : auto
+                        ? next ? <>Turns {next.on ? "on" : "off"} {whenLabel(next.at, boardNow!)}</> : `${c.rules?.length ?? 0} rule${c.rules?.length === 1 ? "" : "s"}, no upcoming change`
+                        : "Tap the switch to change"}
                 </p>
               </div>
               <Switch
                 checked={isOn}
                 color={color}
-                disabled={!online || auto || !!st.pending}
-                label={auto ? `${c.name} runs on schedule` : `Turn ${c.name} ${isOn ? "off" : "on"}`}
+                disabled={!online || auto || !!st.pending || (blocked && !isOn)}
+                label={auto ? `${c.name} runs automatically` : `Turn ${c.name} ${isOn ? "off" : "on"}`}
                 onChange={(v) => onManual(c.id, v ? "ON" : "OFF")}
               />
             </div>
 
+            {blocked && (
+              <p className="relative mt-3 flex items-center gap-2 rounded-xl bg-warn/10 px-3 py-2 text-sm text-warn">
+                <span aria-hidden>⏸</span>
+                {blockLabel(c.block)}
+                {c.block === "rest" && fill?.restLeftSec ? ` · ${Math.ceil(fill.restLeftSec / 60)} min left` : ""}
+              </p>
+            )}
             {st.error && <p role="alert" className="relative mt-2 text-sm text-bad">{st.error}</p>}
 
             {/* Same collapsible style as "MQTT topics" in the Device card */}
             <details className="group relative mt-5 rounded-2xl bg-surface-2 px-4 py-2 text-sm">
               <summary className="cursor-pointer list-none py-1 font-medium text-mute group-open:text-ink [&::-webkit-details-marker]:hidden">
-                <span className="inline-block transition group-open:rotate-90">›</span> {auto ? "Edit schedule" : "Mode & schedule"}
+                <span className="inline-block transition group-open:rotate-90">›</span> {c.mode === "schedule" ? "Edit schedule" : "Mode & schedule"}
               </summary>
               <SlotSettings
                 // Reset the draft whenever the board reports a different saved config
@@ -158,7 +177,8 @@ function SlotSettings({
 
   const draft: ConfigPayload = { mode, name: cleanName(name, ch.id), rules };
   const dirty = !configMatches(ch, draft);
-  const invalid = validateConfig(draft);
+  const invalid = validateConfig(draft, ch.id);
+  const modes: ChannelMode[] = (ch.kind ?? kindOf(ch.id)) === "fill" ? ["manual", "schedule", "level"] : ["manual", "schedule"];
   const busy = !!status.pending;
   const now = boardNow ?? new Date();
 
@@ -166,7 +186,7 @@ function SlotSettings({
     setMode(m);
     // Apply straight away when nothing else is being edited and the change is valid
     const cfg = { mode: m, name: ch.name, rules: ch.rules };
-    if (!dirty && m !== ch.mode && !validateConfig(cfg)) onConfig(ch.id, cfg);
+    if (!dirty && m !== ch.mode && !validateConfig(cfg, ch.id)) onConfig(ch.id, cfg);
     if (m === "schedule" && rules.length === 0) setRules([newRule("daily", now)]);
   };
 
@@ -177,7 +197,7 @@ function SlotSettings({
   return (
     <div className="space-y-4 pt-2 pb-2">
       {/* Name */}
-      <label className={labelCls}>Slot name
+      <label className={labelCls}>Name
         <input
           value={name}
           maxLength={NAME_MAX}
@@ -189,8 +209,8 @@ function SlotSettings({
       {/* Mode switch */}
       <div>
         <p className="mb-1 text-xs text-mute">Mode</p>
-        <div role="radiogroup" aria-label="Mode" className="grid grid-cols-2 rounded-xl border border-line bg-surface p-1">
-          {(["manual", "schedule"] as const).map((m) => (
+        <div role="radiogroup" aria-label="Mode" className={`grid rounded-xl border border-line bg-surface p-1 ${modes.length === 3 ? "grid-cols-3" : "grid-cols-2"}`}>
+          {modes.map((m) => (
             <button
               key={m}
               role="radio"
@@ -199,21 +219,23 @@ function SlotSettings({
               onClick={() => pickMode(m)}
               className={`h-10 rounded-lg text-sm font-medium transition disabled:opacity-50 ${mode === m ? "bg-brand text-brand-ink shadow-sm" : "text-mute hover:text-ink"}`}
             >
-              {m === "manual" ? "Manual" : "Schedule"}
+              {MODE_LABEL[m]}
             </button>
           ))}
         </div>
         <p className="mt-1.5 text-xs text-mute">
           {mode === "manual"
-            ? "Use the switch above to turn the slot on or off."
-            : timeSynced
+            ? "Use the switch above to turn it on or off."
+            : mode === "level"
+              ? "Starts when the tank drops to the start %, stops when it reaches the stop %. Set them under Water settings."
+              : timeSynced
               ? "Runs on the board by itself, even when this page is closed."
               : <span className="text-warn">Board clock not set yet. Schedules start once it gets internet time.</span>}
         </p>
       </div>
 
-      {/* Rules */}
-      <div>
+      {/* Rules (not used in level mode) */}
+      <div className={mode === "level" ? "hidden" : ""}>
         <div className="mb-2 flex items-center justify-between">
           <h4 className="text-sm font-semibold">Schedule rules</h4>
           <span className="text-xs text-mute">{rules.length} of {MAX_RULES}</span>

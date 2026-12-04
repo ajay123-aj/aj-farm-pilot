@@ -1,5 +1,9 @@
 export type OnOff = "ON" | "OFF";
-export type ChannelMode = "manual" | "schedule";
+/** level = tank-fill pump runs from the tank level (start / stop %). */
+export type ChannelMode = "manual" | "schedule" | "level";
+export type ChannelKind = "light" | "drip" | "fill";
+/** Why the board is holding an output OFF. */
+export type ChannelBlock = "" | "power-saving" | "tank-empty" | "tank-full" | "rest" | "no-sensor";
 
 /**
  * Schedule rules (times are the board's local time, IST).
@@ -20,6 +24,32 @@ export type Channel = {
   state: OnOff;
   mode: ChannelMode;
   rules: ScheduleRule[];
+  kind?: ChannelKind;      // firmware 2.0+
+  want?: boolean;          // what the mode asks for, before safety blocks
+  block?: ChannelBlock;
+  onSec?: number;          // seconds since it turned on
+};
+
+export type AutomationSettings = {
+  powerSaving: { enabled: boolean; active: boolean; limit: number; resume: number };
+  tank: { emptyCm: number; fullCm: number; litres: number };
+  fill: { start: number; stop: number; maxMin: number; restMin: number; restLeftSec: number };
+  drip: { dryRun: number };
+};
+
+/** What the dashboard sends to change automation settings (flat, matches the board's keys). */
+export type AutomationInput = {
+  ps: boolean;
+  psLimit: number;
+  psResume: number;
+  tankEmpty: number;
+  tankFull: number;
+  tankL: number;
+  fillStart: number;
+  fillStop: number;
+  dryRun: number;
+  fillMax: number;
+  fillRest: number;
 };
 
 // Shape of the JSON the ESP32 publishes on <base>/info (firmware 1.4+)
@@ -59,8 +89,14 @@ export type DeviceInfo = {
     voltage: number;
     percent: number;
     low: boolean;
+    charging?: boolean;  // firmware 2.0+
     pin: number;
   };
+  /** Mains (light) present - ZMPT101B, firmware 2.0+ */
+  grid?: { present: boolean; volts: number; rmsMv: number; pin: number };
+  /** Tank level - JSN-SR04T, firmware 2.0+. percent = -1 when there is no reading. */
+  tank?: { ok: boolean; distanceCm: number; percent: number; litres: number };
+  automation?: AutomationSettings;
   time?: { synced: boolean; local: string; tz: string };
   channels?: Channel[];
 };
@@ -88,6 +124,6 @@ export type Snapshot = {
     info: DeviceInfo | null;
     infoAt: number | null;
   };
-  topics: { status: string; info: string; channelSet: string; channelConfig: string };
+  topics: { status: string; info: string; channelSet: string; channelConfig: string; automation: string };
   serverTime: number;
 };

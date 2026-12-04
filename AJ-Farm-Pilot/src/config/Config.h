@@ -1,7 +1,7 @@
 #pragma once
 
 // ================== Device ==================
-#define FIRMWARE_VERSION       "1.5.0"
+#define FIRMWARE_VERSION       "2.0.0"
 #define DEVICE_NAME            "AJ Farm Pilot"
 
 // ================== WiFi ==================
@@ -34,7 +34,7 @@
 #define MQTT_PASSWORD          ""
 #define MQTT_CLIENT_PREFIX     "aj-farm-pilot-"
 #define MQTT_RETRY_INTERVAL_MS 5000UL
-#define MQTT_BUFFER_SIZE       4096      // info JSON with 3 slots x 6 rules is up to ~3 KB
+#define MQTT_BUFFER_SIZE       8192      // info JSON with 6 channels x 6 rules is up to ~6 KB
 
 // Topics (dashboard uses the same ones - keep in sync with its MQTT_TOPIC_BASE in .env)
 #define MQTT_TOPIC_BASE        "aj-farm-pilot"
@@ -48,14 +48,23 @@
 #define MQTT_TOPIC_WIFI_FORGET  MQTT_TOPIC_BASE "/wifi/forget"   // dashboard -> board: "<ssid>"
 #define MQTT_TOPIC_WIFI_NETWORKS MQTT_TOPIC_BASE "/wifi/networks" // board -> dashboard: scan result JSON
 #define MQTT_TOPIC_WIFI_RESULT  MQTT_TOPIC_BASE "/wifi/result"   // board -> dashboard: {action,ssid,ok,message}
+#define MQTT_TOPIC_AUTO_CONFIG  MQTT_TOPIC_BASE "/auto/config"  // dashboard -> board: power saving + tank settings
 #define MQTT_TOPIC_RESTART      MQTT_TOPIC_BASE "/restart"       // dashboard -> board: "restart" = reboot the ESP32
 #define RESTART_DELAY_MS        1000UL                           // wait before rebooting so "offline" reaches the broker
 #define INFO_PUBLISH_INTERVAL_MS 10000UL                        // send details every 10 s
 
-// ================== Control LED slots (channels) ==================
-#define CHANNEL_COUNT          3
-#define CHANNEL_PINS           { 23, 25, 26 }   // slot 1, 2, 3
-#define CHANNEL_MAX_RULES      6                // schedule rules per slot (daily, one-time, repeat)
+// ================== Relay outputs (channels) ==================
+//  1-4 : 230 V lights      (relay module A, 4 ch)
+//  5   : drip pump         (relay module B CH1 -> 40 A automotive relay -> Agriansh 12 V pump)
+//  6   : tank-fill pump    (relay module B CH2 -> 230 V contactor -> well motor)
+#define CHANNEL_COUNT          6
+#define CHANNEL_PINS           { 23, 25, 26, 27, 16, 17 }
+#define CHANNEL_DRIP_ID        5
+#define CHANNEL_FILL_ID        6
+#define CHANNEL_MAX_RULES      6                // schedule rules per channel (daily, one-time, repeat)
+// Electrobot relay boards switch ON when the input is LOW. Set to false only while testing
+// with plain LEDs on the pins (LED on = HIGH).
+#define RELAY_ACTIVE_LOW       false    // <-- set to true when the Electrobot relay boards are connected
 
 // ================== Time (needed for schedules) ==================
 #define TIME_ZONE              "IST-5:30"       // POSIX TZ; India = UTC+5:30
@@ -66,17 +75,47 @@
 #define PIN_LED_WIFI           18       // ON = WiFi connected
 #define PIN_LED_MQTT           19       // ON = MQTT connected
 #define PIN_BATTERY_ADC        34       // battery voltage via divider (ADC1 pin - works with WiFi on)
+#define PIN_GRID_ADC           35       // ZMPT101B OUT (module powered from 3.3 V)
+#define PIN_TANK_TRIG          4        // JSN-SR04T Trig
+#define PIN_TANK_ECHO          36       // JSN-SR04T Echo through 1k / 2k divider (5 V -> 3.3 V)
 
-// ================== Battery (9V through voltage divider) ==================
-//   Battery + ── R1 100k ──┬── GPIO 34
-//                          R2 33k
-//   GND ───────────────────┘
+// ================== Battery (12 V lead-acid through voltage divider) ==================
+//   Battery + (after fuse) ── R1 100k ──┬── GPIO 34
+//                                      R2 22k  (+ 100 nF to GND)
+//   GND ───────────────────────────────┘
+// 14.7 V while charging -> 2.65 V on the pin (ADC limit ~3.1 V).
 #define BATTERY_R1_OHMS        100000.0f
-#define BATTERY_R2_OHMS        33000.0f
+#define BATTERY_R2_OHMS        22000.0f
 #define BATTERY_CALIBRATION    1.00f    // multimeter reading / dashboard reading, if they differ
-#define BATTERY_PRESENT_MIN_V  3.0f     // below this = no battery (e.g. running on USB)
+#define BATTERY_PRESENT_MIN_V  6.0f     // below this = no battery (e.g. running on USB)
 #define BATTERY_LOW_PERCENT    20       // flag as low at or below this
 #define BATTERY_SAMPLE_MS      2000UL   // read the battery every 2 s
+#define BATTERY_CHARGING_V     13.3f    // at or above this a charger must be pushing current in
+#define BATTERY_CHARGE_NEEDS_GRID true  // true = also require mains (230 V charger). false for solar
+
+// ================== Grid / mains detection (ZMPT101B) ==================
+#define GRID_SAMPLE_MS         2000UL   // check mains every 2 s (takes ~40 ms)
+#define GRID_PRESENT_MV        60.0f    // ZMPT output above this (mV RMS) = mains present
+#define GRID_VOLTS_PER_MV      0.33f    // calibration: mains V / ZMPT mV RMS. Measure mains with a multimeter,
+                                        // read rmsMv on the dashboard, set this = volts / rmsMv
+
+// ================== Tank level (JSN-SR04T) ==================
+#define TANK_SAMPLE_MS         1000UL   // one ping per second, median of the last 5
+#define TANK_MIN_CM            20       // sensor blind zone - closer readings are rejected
+#define TANK_MAX_CM            600
+
+// ================== Automation defaults (all changeable from the dashboard) ==================
+#define AUTO_PS_ENABLED        false    // power saving off until switched on
+#define AUTO_PS_LIMIT          30       // % - pumps blocked at or below this
+#define AUTO_PS_RESUME         35       // % - pumps allowed again at or above this (or when charging)
+#define AUTO_TANK_EMPTY_CM     150      // sensor -> tank bottom
+#define AUTO_TANK_FULL_CM      30       // sensor -> full water line (keep >= 25 cm)
+#define AUTO_TANK_LITRES       1000     // 0 = don't show litres
+#define AUTO_FILL_START        30       // % - level mode starts the fill pump at or below this
+#define AUTO_FILL_STOP         95       // % - fill pump always stops at or above this (overflow guard)
+#define AUTO_DRY_RUN           10       // % - drip pump blocked below this (dry-run guard)
+#define AUTO_FILL_MAX_MIN      60       // fill pump safety: max minutes per run, then 30 min rest
+#define AUTO_FILL_REST_MIN     30
 
 // ================== Serial ==================
 #define SERIAL_BAUD            115200

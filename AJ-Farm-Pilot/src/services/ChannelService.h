@@ -4,13 +4,17 @@
 #include "../models/Channel.h"
 
 /*
- * The 3 control LED slots.
+ * The relay outputs: 1-4 lights, 5 drip pump, 6 tank-fill pump (see Config.h).
  *
  *  Manual mode   : output follows ON/OFF commands from the dashboard.
  *  Schedule mode : output is ON while any schedule rule is active (needs internet time).
+ *  Level mode    : tank-fill pump only - runs from the tank level (AutomationService).
+ *
+ *  A policy (AutomationService) can force an output OFF with a reason (power saving, tank empty...).
+ *  A manual ON is refused while blocked, and a manual pump that gets blocked is switched to OFF.
  *
  *  Config payload (MQTT <base>/ch/<n>/config), ';' separated, any order:
- *    mode=manual|schedule
+ *    mode=manual|schedule|level
  *    name=Water pump
  *    rules=<rule>,<rule>,...        (empty = no rules, max CHANNEL_MAX_RULES)
  *
@@ -27,6 +31,7 @@
 class ChannelService {
 public:
   using ChangeHandler = std::function<void(const Channel&)>;
+  using Policy = std::function<void(const Channel&, bool& want, String& block)>;
 
   void begin();
   void loop();                                          // evaluates schedules once a second
@@ -35,6 +40,8 @@ public:
   bool configure(uint8_t id, const String& payload, String& err);
 
   void onChange(ChangeHandler h) { _onChange = h; }
+  void setPolicy(Policy p) { _policy = p; }
+  static String defaultName(uint8_t id);
   uint8_t count() const { return CHANNEL_COUNT; }
   const Channel& get(uint8_t index) const { return _ch[index]; }
   String toJson() const;                                 // JSON array for the info message
@@ -42,6 +49,7 @@ public:
 private:
   Channel* find(uint8_t id);
   void write(Channel& c, bool on, const char* why);
+  void evaluate(Channel& c, bool clockOk, time_t now);
   bool scheduleWants(const Channel& c, time_t now) const;
   bool parseConfig(const String& payload, Channel& c, String& err) const;
   bool parseRules(const String& list, Channel& c, String& err) const;
@@ -55,4 +63,5 @@ private:
   Channel _ch[CHANNEL_COUNT];
   unsigned long _lastEval = 0;
   ChangeHandler _onChange;
+  Policy _policy;
 };

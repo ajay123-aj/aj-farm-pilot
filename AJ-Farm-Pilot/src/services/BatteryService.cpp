@@ -2,10 +2,10 @@
 #include "../config/Config.h"
 #include "../utils/Logger.h"
 
-// 9V alkaline battery under ESP32 + WiFi load: voltage -> charge %.
-// Below ~7.0 V the buck converter can no longer hold 5 V, so treat that as empty.
-static const float CURVE_V[] = { 7.0f, 7.3f, 7.6f, 7.9f, 8.2f, 8.6f, 9.0f, 9.5f };
-static const int   CURVE_P[] = {   0,   10,   25,   40,   55,   70,   85,  100 };
+// 12 V lead-acid (resting / light load): voltage -> charge %.
+// While charging the voltage reads high (13.3-14.7 V), so the % shows 100 - use charging() for that.
+static const float CURVE_V[] = { 10.5f, 11.31f, 11.58f, 11.75f, 11.9f, 12.06f, 12.2f, 12.32f, 12.42f, 12.5f, 12.7f };
+static const int   CURVE_P[] = {    0,     10,     20,     30,    40,     50,    60,     70,     80,    90,  100 };
 static const int   CURVE_N   = sizeof(CURVE_V) / sizeof(CURVE_V[0]);
 
 void BatteryService::begin() {
@@ -53,6 +53,11 @@ int BatteryService::percent() const {
     }
   }
   return 100;
+}
+
+bool BatteryService::charging(bool gridPresent) const {
+  if (!present() || _voltage < BATTERY_CHARGING_V) return false;
+  return BATTERY_CHARGE_NEEDS_GRID ? gridPresent : true;
 }
 
 bool BatteryService::low() const {

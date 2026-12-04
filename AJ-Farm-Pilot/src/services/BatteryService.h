@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
 
-// Reads a 9V battery through a resistor divider on an ADC1 pin
+// Reads a 12 V lead-acid battery through a resistor divider on an ADC1 pin
 // and turns the voltage into an approximate charge percentage.
 class BatteryService {
 public:
@@ -14,6 +14,8 @@ public:
   float voltage() const { return _voltage; }
   int   percent() const;
   bool  low() const;
+  // A charger is pushing current in: voltage above resting-full, and (optionally) mains is on
+  bool  charging(bool gridPresent) const;
   uint8_t pin() const { return _pin; }
 
 private:

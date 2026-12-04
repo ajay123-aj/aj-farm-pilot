@@ -33,4 +33,5 @@ export const topics = {
   get wifiNetworks() { return `${env.topicBase}/wifi/networks`; },
   get wifiResult() { return `${env.topicBase}/wifi/result`; },
   get restart() { return `${env.topicBase}/restart`; },
+  get automation() { return `${env.topicBase}/auto/config`; },
 };

@@ -4,10 +4,11 @@
 #include "../utils/JsonUtil.h"
 #include "TimeService.h"
 
-String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, const BatteryService& battery, const ChannelService& channels) {
+String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, const BatteryService& battery, const ChannelService& channels,
+                                   const GridService& grid, const TankService& tank, const AutomationService& automation) {
   unsigned long now = millis();
   String j;
-  j.reserve(1800);
+  j.reserve(6000);
 
   j += "{\"device\":{";
   j += "\"name\":\"" + jsonEscape(DEVICE_NAME) + "\",";
@@ -54,11 +55,28 @@ String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, 
 
   j += "\"channels\":" + channels.toJson() + ",";
 
+  j += "\"grid\":{";
+  j += "\"present\":" + String(grid.present() ? "true" : "false") + ",";
+  j += "\"volts\":" + String(grid.volts(), 0) + ",";
+  j += "\"rmsMv\":" + String(grid.rmsMv(), 0) + ",";
+  j += "\"pin\":" + String(grid.pin());
+  j += "},";
+
+  j += "\"tank\":{";
+  j += "\"ok\":" + String(tank.ok() ? "true" : "false") + ",";
+  j += "\"distanceCm\":" + String(tank.distanceCm(), 1) + ",";
+  j += "\"percent\":" + String(tank.percent()) + ",";
+  j += "\"litres\":" + String(tank.litres());
+  j += "},";
+
+  j += "\"automation\":" + automation.toJson() + ",";
+
   j += "\"battery\":{";
   j += "\"present\":" + String(battery.present() ? "true" : "false") + ",";
   j += "\"voltage\":" + String(battery.voltage(), 2) + ",";
   j += "\"percent\":" + String(battery.percent()) + ",";
   j += "\"low\":" + String(battery.low() ? "true" : "false") + ",";
+  j += "\"charging\":" + String(automation.charging() ? "true" : "false") + ",";
   j += "\"pin\":" + String(battery.pin());
   j += "}}";
 

@@ -6,9 +6,11 @@ import type { Channel, DeviceInfo, OnOff, Snapshot } from "@/lib/types";
 import { logout } from "../login/actions";
 import { ago, bytes, duration, signal } from "./format";
 import {
-  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconHome, IconLink, IconWifi, Leaf, Ring,
+  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconDrop, IconHome, IconLink, IconWifi, Leaf, Ring,
   Rows, SectionTitle, Sparkline, toneColor, type Tone,
 } from "./ui";
+import { GridCard, PowerSavingCard, TankCard, WaterSettingsCard } from "./Water";
+import { kindOf } from "@/lib/channels";
 import { SlotTiles, configMatches, type ConfigPayload, type SlotStatus } from "./Channels";
 import { WifiButton, WifiDialog } from "./WifiDialog";
 import { RestartButton } from "./RestartButton";
@@ -116,6 +118,8 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
     }
   }
 
+  const toLogin = () => router.push("/login?next=/dashboard");
+
   const onManual = (id: number, state: OnOff) =>
     send(id, { action: "set", state }, state === "ON" ? "Turning on…" : "Turning off…", (ch) => ch.state === state);
 
@@ -137,7 +141,13 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
   const uptime = info ? info.device.uptimeSec + (fresh ? sinceInfo : 0) : 0;
   const bat = info?.battery;
   const channels = info?.channels;
-  const onCount = channels?.filter((c) => c.state === "ON").length ?? 0;
+  const lights = channels?.filter((c) => (c.kind ?? kindOf(c.id)) === "light");
+  const pumps = channels?.filter((c) => (c.kind ?? kindOf(c.id)) !== "light");
+  const onCount = lights?.filter((c) => c.state === "ON").length ?? 0;
+  const pumpsOn = pumps?.filter((c) => c.state === "ON").length ?? 0;
+  const tank = info?.tank;
+  const grid = info?.grid;
+  const ps = info?.automation?.powerSaving;
   const bNow = boardTime(info?.time?.local, device.infoAt, now);
   const linkTone: Tone = !broker.connected ? "bad" : live !== "live" ? "warn" : online ? "ok" : "warn";
 
@@ -191,9 +201,19 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
             {broker.error ? <> ({broker.error})</> : null}. Check that the broker is running and that <code className="font-mono">MQTT_URL</code> in <code className="font-mono">.env.local</code> is right. Retrying every 3 s.
           </Banner>
         )}
-        {online && bat?.present && bat.low && (
+        {online && bat?.present && bat.low && !bat.charging && (
           <Banner tone="warn">
-            Battery is low: <b>{bat.percent}%</b> ({bat.voltage.toFixed(2)} V). Replace or recharge it soon, or the board will start restarting.
+            Battery is low: <b>{bat.percent}%</b> ({bat.voltage.toFixed(2)} V). Recharge it soon.
+          </Banner>
+        )}
+        {online && ps?.active && (
+          <Banner tone="warn">
+            <b>Power saving is on</b>: battery is at or below {ps.limit}%, so both pumps are held off. They are allowed again at {ps.resume}% or when the battery is charging.
+          </Banner>
+        )}
+        {online && grid && !grid.present && (
+          <Banner tone="warn">
+            <b>Light (mains) is OFF</b>. The farm is running on battery{bat?.present ? ` (${bat.percent}%)` : ""}.
           </Banner>
         )}
 
@@ -210,28 +230,36 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
             clock={info?.time?.synced ? bNow : null}
             tz={info?.time?.tz}
             stats={[
-              { label: "Signal", value: info ? `${info.wifi.rssi} dBm` : "—", sub: info ? signal(info.wifi.rssi).label : "" },
-              { label: "Battery", value: bat ? (bat.present ? `${bat.percent}%` : "USB") : "—", sub: bat?.present ? `${bat.voltage.toFixed(2)} V` : "power" },
-              { label: "Uptime", value: info ? duration(uptime) : "—", sub: "since boot" },
-              { label: "Slots on", value: channels ? `${onCount}/${channels.length}` : "—", sub: "light slots" },
+              {
+                label: "Battery",
+                value: bat ? (bat.present ? (bat.charging ? "⚡ Charging" : `${bat.percent}%`) : "USB") : "—",
+                sub: bat?.present ? `${bat.voltage.toFixed(2)} V` : "power",
+              },
+              {
+                label: "Tank",
+                value: tank ? (tank.ok && tank.percent >= 0 ? `${tank.percent}%` : "No reading") : "—",
+                sub: tank?.ok && tank.litres ? `≈ ${tank.litres.toLocaleString("en-IN")} L` : pumps ? `${pumpsOn} pump${pumpsOn === 1 ? "" : "s"} on` : "",
+              },
+              { label: "Light", value: grid ? (grid.present ? "ON" : "OFF") : "—", sub: grid ? (grid.present ? `≈ ${grid.volts} V AC` : "power cut") : "mains" },
+              { label: "Lights on", value: lights ? `${onCount}/${lights.length}` : "—", sub: info ? `up ${duration(uptime)}` : "" },
             ]}
             hint={!info && broker.connected
               ? <>No report yet. Flash the firmware and check it uses topic <code className="font-mono">{snap.topics.info}</code>.</>
               : null}
           />
           <BatteryCard className="lg:col-span-4" info={info} online={online} history={hist.volt} />
-          <SignalCard className="lg:col-span-4" info={info} online={online} history={hist.rssi} onOpen={() => setWifiOpen(true)} />
+          <GridCard className="lg:col-span-4" info={info} online={online} />
         </div>
 
-        {/* ---------- Slots ---------- */}
+        {/* ---------- Lights ---------- */}
         <SectionTitle
-          id="slots"
+          id="lights"
           kicker="Control"
-          title="Light slots"
-          right={channels ? <span className="text-sm text-mute">{onCount} of {channels.length} on</span> : null}
+          title="Lights"
+          right={lights ? <span className="text-sm text-mute">{onCount} of {lights.length} on</span> : null}
         />
         <SlotTiles
-          channels={channels}
+          channels={lights}
           online={online}
           boardNow={bNow}
           timeSynced={!!info?.time?.synced}
@@ -240,10 +268,38 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
           onConfig={onConfig}
         />
 
+        {/* ---------- Water ---------- */}
+        <SectionTitle
+          id="water"
+          kicker="Irrigation"
+          title="Water & pumps"
+          right={pumps ? <span className="text-sm text-mute">{pumpsOn} of {pumps.length} running</span> : null}
+        />
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+          <TankCard className="lg:col-span-4" info={info} online={online} />
+          <div className="lg:col-span-8">
+            <SlotTiles
+              className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2"
+              channels={pumps}
+              online={online}
+              boardNow={bNow}
+              timeSynced={!!info?.time?.synced}
+              status={slotStatus}
+              onManual={onManual}
+              onConfig={onConfig}
+              automation={info?.automation}
+              emptyText={online ? "Flash firmware 2.0 to get the drip and tank-fill pumps." : undefined}
+            />
+          </div>
+          <PowerSavingCard className="lg:col-span-4" info={info} online={online} now={now} onUnauthorized={toLogin} />
+          <WaterSettingsCard className="lg:col-span-8" info={info} online={online} now={now} onUnauthorized={toLogin} />
+        </div>
+
         {/* ---------- Network & device ---------- */}
         <SectionTitle id="network" kicker="System" title="Network & device" />
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <LinkCard className="md:col-span-2 xl:col-span-1" snap={snap} online={online} now={now} fresh={fresh} sinceInfo={sinceInfo} />
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <LinkCard className="" snap={snap} online={online} now={now} fresh={fresh} sinceInfo={sinceInfo} />
+          <SignalCard className="" info={info} online={online} history={hist.rssi} onOpen={() => setWifiOpen(true)} />
 
           <Card>
             <CardHead
@@ -281,7 +337,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
             <CardHead
               title="Device"
               icon={<IconChip />}
-              right={<RestartButton info={info} infoAt={device.infoAt} online={online} onUnauthorized={() => router.push("/login?next=/dashboard")} />}
+              right={<RestartButton info={info} infoAt={device.infoAt} online={online} onUnauthorized={toLogin} />}
             />
             {info ? (
               <Rows rows={[
@@ -300,8 +356,9 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
               <Rows rows={[
                 ["Status", snap.topics.status],
                 ["Info", snap.topics.info],
-                ["Slot command", snap.topics.channelSet],
-                ["Slot config", snap.topics.channelConfig],
+                ["Output command", snap.topics.channelSet],
+                ["Output config", snap.topics.channelConfig],
+                ["Automation", snap.topics.automation],
               ]} />
             </details>
           </Card>
@@ -313,7 +370,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
       {/* ---------- Mobile bottom bar ---------- */}
       <nav
         aria-label="Sections"
-        className="card-shadow fixed inset-x-3 bottom-3 z-20 grid grid-cols-4 rounded-2xl border border-line bg-surface/90 p-1.5 backdrop-blur-md lg:hidden"
+        className="card-shadow fixed inset-x-3 bottom-3 z-20 grid grid-cols-5 rounded-2xl border border-line bg-surface/90 p-1.5 backdrop-blur-md lg:hidden"
         style={{ paddingBottom: "max(.375rem, env(safe-area-inset-bottom))" }}
       >
         {NAV.map((n) => (
@@ -333,7 +390,8 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
 
 const NAV = [
   { href: "#overview", label: "Overview", icon: <IconHome /> },
-  { href: "#slots", label: "Slots", icon: <IconBulb /> },
+  { href: "#lights", label: "Lights", icon: <IconBulb /> },
+  { href: "#water", label: "Water", icon: <IconDrop /> },
   { href: "#network", label: "Network", icon: <IconLink /> },
 ];
 
@@ -437,28 +495,42 @@ function FieldHero({
 function BatteryCard({ className, info, online, history }: { className: string; info: DeviceInfo | null; online: boolean; history: number[] }) {
   const bat = info?.battery;
   const pct = bat?.present ? Math.max(0, Math.min(100, bat.percent)) : 0;
-  const tone: Tone = !bat || !bat.present || !online ? "idle" : pct <= 20 ? "bad" : pct <= 50 ? "warn" : "ok";
+  const charging = online && !!bat?.charging;
+  const tone: Tone = !bat || !bat.present || !online ? "idle" : charging ? "ok" : pct <= 20 ? "bad" : pct <= 50 ? "warn" : "ok";
   const label = !info
     ? "Waiting for board"
     : !bat ? "Needs firmware 1.2+"
       : !bat.present ? "No battery · on USB power"
-        : pct <= 20 ? "Low, replace soon" : pct <= 50 ? "Half charged" : "Good";
+        : charging ? "Charging"
+          : pct <= 20 ? "Low, recharge soon" : pct <= 50 ? "Half charged" : "Good";
 
   return (
     <Card className={`flex flex-col ${className}`}>
-      <CardHead title="Battery" icon={<IconBolt />} right={<span className="text-xs text-mute">{bat ? `GPIO ${bat.pin}` : "9 V"}</span>} />
+      <CardHead
+        title="Battery"
+        icon={<IconBolt />}
+        right={charging
+          ? <span className="charge inline-flex items-center gap-1 rounded-full bg-ok/12 px-2.5 py-1 text-xs font-semibold text-ok">⚡ Charging</span>
+          : <span className="text-xs text-mute">{bat ? `12 V · GPIO ${bat.pin}` : "12 V"}</span>}
+      />
       <div className="flex items-center gap-5">
         <Ring value={pct / 100} color={toneColor[tone]} size={112} stroke={11}>
           <span>
             <span className="block text-2xl font-semibold tabular-nums" style={{ color: bat?.present ? toneColor[tone] : undefined }}>
-              {bat?.present ? `${pct}%` : "—"}
+              {charging
+                ? <svg className="charge mx-auto" width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-label="Charging"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" /></svg>
+                : bat?.present ? `${pct}%` : "—"}
             </span>
             <span className="text-xs text-mute">{bat?.present ? `${bat.voltage.toFixed(2)} V` : "no battery"}</span>
           </span>
         </Ring>
         <div className="min-w-0 flex-1">
           <p className="font-medium">{label}</p>
-          <p className="mt-1 text-xs text-mute">Estimated from voltage. Full ≈ 9.5 V, empty ≈ 7.0 V.</p>
+          <p className="mt-1 text-xs text-mute">
+            {charging
+              ? "The charger is on, so the voltage reads high. The % shows again once charging stops."
+              : "Estimated from voltage (12 V lead-acid). Full ≈ 12.7 V, empty ≈ 10.5 V."}
+          </p>
         </div>
       </div>
       <div className="mt-4">
