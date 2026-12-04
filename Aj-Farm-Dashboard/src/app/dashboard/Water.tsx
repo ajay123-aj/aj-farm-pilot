@@ -25,7 +25,7 @@ export function TankCard({ className = "", info, online }: { className?: string;
 
   return (
     <Card className={`flex flex-col ${className}`}>
-      <CardHead title="Water tank" icon={<IconDrop />} right={<span className="text-xs text-mute">JSN-SR04T · GPIO 4/36</span>} />
+      <CardHead title="Water tank" icon={<IconDrop />} right={<span className="shrink-0 text-xs text-mute">GPIO 4 / 36</span>} />
       <div className="flex items-center gap-5">
         <TankGlyph level={pct === null ? null : pct / 100} />
         <div className="min-w-0 flex-1">

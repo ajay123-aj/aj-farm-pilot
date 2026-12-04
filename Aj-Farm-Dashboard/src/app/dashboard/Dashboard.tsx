@@ -1,16 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type { Channel, DeviceInfo, OnOff, Snapshot } from "@/lib/types";
 import { logout } from "../login/actions";
 import { ago, bytes, duration, signal } from "./format";
 import {
-  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconDrop, IconHome, IconLink, IconWifi, Leaf, Ring,
-  Rows, SectionTitle, Sparkline, toneColor, type Tone,
+  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconDrop, IconHome, IconLeafSave, IconLink, IconPlug, IconWifi,
+  Lamp, Leaf, Ring, Rows, SectionTitle, Sparkline, toneColor, type Tone,
 } from "./ui";
 import { GridCard, PowerSavingCard, TankCard, WaterSettingsCard } from "./Water";
-import { kindOf } from "@/lib/channels";
+import { blockLabel, kindOf } from "@/lib/channels";
 import { SlotTiles, configMatches, type ConfigPayload, type SlotStatus } from "./Channels";
 import { WifiButton, WifiDialog } from "./WifiDialog";
 import { RestartButton } from "./RestartButton";
@@ -151,6 +151,32 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
   const bNow = boardTime(info?.time?.local, device.infoAt, now);
   const linkTone: Tone = !broker.connected ? "bad" : live !== "live" ? "warn" : online ? "ok" : "warn";
 
+  const view = useView();
+  const pumpsBlocked = online ? (pumps ?? []).filter((c) => c.block) : [];
+  const tankPct = tank?.ok && tank.percent >= 0 ? tank.percent : null;
+
+  // Everything that needs attention, shown on Overview and counted on the menu
+  const alerts: { tone: "bad" | "warn"; text: ReactNode; to: View }[] = [];
+  if (!broker.connected) alerts.push({ tone: "bad", to: "network", text: <>The dashboard can&apos;t reach the MQTT broker at <code className="font-mono">{broker.url}</code>{broker.error ? <> ({broker.error})</> : null}. Retrying every 3 s.</> });
+  else if (!online) alerts.push({ tone: "bad", to: "network", text: <>The board is offline. Check its power and WiFi.</> });
+  if (online && grid && !grid.present) alerts.push({ tone: "warn", to: "power", text: <><b>Light (mains) is OFF</b>. The farm is running on battery{bat?.present ? ` (${bat.percent}%)` : ""}.</> });
+  if (online && ps?.active) alerts.push({ tone: "warn", to: "power", text: <><b>Power saving is on</b>: battery at or below {ps.limit}%, both pumps are held off until {ps.resume}% or charging.</> });
+  if (online && bat?.present && bat.low && !bat.charging) alerts.push({ tone: "warn", to: "power", text: <>Battery is low: <b>{bat.percent}%</b> ({bat.voltage.toFixed(2)} V). Recharge it soon.</> });
+  if (online && tank && !tank.ok) alerts.push({ tone: "warn", to: "water", text: <>No reading from the tank sensor. Check the JSN-SR04T wiring.</> });
+  for (const p of pumpsBlocked) {
+    if (p.block === "power-saving") continue; // already explained above
+    alerts.push({ tone: "warn", to: "water", text: <><b>{p.name}</b> is held off: {blockLabel(p.block)}.</> });
+  }
+
+  const nav: { key: View; label: string; icon: ReactNode; badge?: string; tone?: Tone }[] = [
+    { key: "overview", label: "Overview", icon: <IconHome />, badge: alerts.length ? String(alerts.length) : undefined, tone: alerts.some((a) => a.tone === "bad") ? "bad" : "warn" },
+    { key: "lights", label: "Lights", icon: <IconBulb />, badge: lights ? `${onCount}/${lights.length}` : undefined, tone: onCount ? "ok" : "idle" },
+    { key: "water", label: "Water", icon: <IconDrop />, badge: tankPct !== null ? `${tankPct}%` : undefined, tone: pumpsOn ? "ok" : "idle" },
+    { key: "power", label: "Power", icon: <IconBolt />, badge: bat?.present ? (bat.charging ? "⚡" : `${bat.percent}%`) : undefined, tone: bat?.low ? "warn" : "idle" },
+    { key: "network", label: "Network", icon: <IconWifi />, tone: "idle" },
+  ];
+  const current = nav.find((n) => n.key === view)!;
+
   return (
     <div className="flex-1 pb-24 lg:pb-0">
       {/* ---------- Header ---------- */}
@@ -160,15 +186,12 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
             <LogoTile size={36} />
             <span className="block min-w-0 truncate leading-tight">
               <span className="font-bold tracking-tight">AJ Farm</span>
-              <span className="block text-xs font-normal text-mute">Pilot console</span>
+              <span className="block text-xs font-normal text-mute">
+                <span className="lg:hidden">{current.label}</span>
+                <span className="hidden lg:inline">Pilot console</span>
+              </span>
             </span>
           </a>
-
-          <nav className="ml-6 hidden items-center gap-1 text-sm lg:flex" aria-label="Sections">
-            {NAV.map((n) => (
-              <a key={n.href} href={n.href} className="rounded-lg px-3 py-1.5 text-mute transition hover:bg-surface-2 hover:text-ink">{n.label}</a>
-            ))}
-          </nav>
 
           <div className="ml-auto flex items-center gap-2">
             <span
@@ -190,182 +213,282 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
           online={online}
           wifi={snap.wifi}
           onClose={() => setWifiOpen(false)}
-          onUnauthorized={() => router.push("/login?next=/dashboard")}
+          onUnauthorized={toLogin}
         />
       )}
 
-      <main className="mx-auto max-w-7xl space-y-6 px-3 py-5 sm:px-6 sm:py-6">
-        {!broker.connected && (
-          <Banner tone="bad">
-            The dashboard can&apos;t reach the MQTT broker at <code className="font-mono">{broker.url}</code>
-            {broker.error ? <> ({broker.error})</> : null}. Check that the broker is running and that <code className="font-mono">MQTT_URL</code> in <code className="font-mono">.env.local</code> is right. Retrying every 3 s.
-          </Banner>
-        )}
-        {online && bat?.present && bat.low && !bat.charging && (
-          <Banner tone="warn">
-            Battery is low: <b>{bat.percent}%</b> ({bat.voltage.toFixed(2)} V). Recharge it soon.
-          </Banner>
-        )}
-        {online && ps?.active && (
-          <Banner tone="warn">
-            <b>Power saving is on</b>: battery is at or below {ps.limit}%, so both pumps are held off. They are allowed again at {ps.resume}% or when the battery is charging.
-          </Banner>
-        )}
-        {online && grid && !grid.present && (
-          <Banner tone="warn">
-            <b>Light (mains) is OFF</b>. The farm is running on battery{bat?.present ? ` (${bat.percent}%)` : ""}.
-          </Banner>
-        )}
-
-        {/* ---------- Overview ---------- */}
-        <div id="overview" className="grid scroll-mt-24 grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-12">
-          <FieldHero
-            className="md:col-span-2 lg:col-span-8 lg:row-span-2"
-            name={info?.device.name ?? "AJ Farm Pilot"}
-            tone={deviceTone}
-            label={deviceLabel}
-            online={online}
-            lastReport={ago(device.infoAt, now)}
-            firmware={info?.device.firmware}
-            clock={info?.time?.synced ? bNow : null}
-            tz={info?.time?.tz}
-            stats={[
-              {
-                label: "Battery",
-                value: bat ? (bat.present ? (bat.charging ? "⚡ Charging" : `${bat.percent}%`) : "USB") : "—",
-                sub: bat?.present ? `${bat.voltage.toFixed(2)} V` : "power",
-              },
-              {
-                label: "Tank",
-                value: tank ? (tank.ok && tank.percent >= 0 ? `${tank.percent}%` : "No reading") : "—",
-                sub: tank?.ok && tank.litres ? `≈ ${tank.litres.toLocaleString("en-IN")} L` : pumps ? `${pumpsOn} pump${pumpsOn === 1 ? "" : "s"} on` : "",
-              },
-              { label: "Light", value: grid ? (grid.present ? "ON" : "OFF") : "—", sub: grid ? (grid.present ? `≈ ${grid.volts} V AC` : "power cut") : "mains" },
-              { label: "Lights on", value: lights ? `${onCount}/${lights.length}` : "—", sub: info ? `up ${duration(uptime)}` : "" },
-            ]}
-            hint={!info && broker.connected
-              ? <>No report yet. Flash the firmware and check it uses topic <code className="font-mono">{snap.topics.info}</code>.</>
-              : null}
-          />
-          <BatteryCard className="lg:col-span-4" info={info} online={online} history={hist.volt} />
-          <GridCard className="lg:col-span-4" info={info} online={online} />
-        </div>
-
-        {/* ---------- Lights ---------- */}
-        <SectionTitle
-          id="lights"
-          kicker="Control"
-          title="Lights"
-          right={lights ? <span className="text-sm text-mute">{onCount} of {lights.length} on</span> : null}
-        />
-        <SlotTiles
-          channels={lights}
-          online={online}
-          boardNow={bNow}
-          timeSynced={!!info?.time?.synced}
-          status={slotStatus}
-          onManual={onManual}
-          onConfig={onConfig}
-        />
-
-        {/* ---------- Water ---------- */}
-        <SectionTitle
-          id="water"
-          kicker="Irrigation"
-          title="Water & pumps"
-          right={pumps ? <span className="text-sm text-mute">{pumpsOn} of {pumps.length} running</span> : null}
-        />
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-          <TankCard className="lg:col-span-4" info={info} online={online} />
-          <div className="lg:col-span-8">
-            <SlotTiles
-              className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2"
-              channels={pumps}
-              online={online}
-              boardNow={bNow}
-              timeSynced={!!info?.time?.synced}
-              status={slotStatus}
-              onManual={onManual}
-              onConfig={onConfig}
-              automation={info?.automation}
-              emptyText={online ? "Flash firmware 2.0 to get the drip and tank-fill pumps." : undefined}
-            />
+      <div className="mx-auto flex max-w-7xl gap-6 px-3 py-5 sm:px-6 sm:py-6">
+        {/* ---------- Side menu (desktop) ---------- */}
+        <aside className="sticky top-24 hidden h-fit w-60 shrink-0 lg:block">
+          <nav aria-label="Sections" className="card-shadow rounded-3xl border border-line bg-surface p-2">
+            {nav.map((n) => (
+              <a
+                key={n.key}
+                href={`#${n.key}`}
+                onClick={() => window.scrollTo({ top: 0 })}
+                aria-current={view === n.key ? "page" : undefined}
+                className={`flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium transition ${view === n.key ? "bg-brand text-brand-ink shadow-sm" : "text-mute hover:bg-surface-2 hover:text-ink"}`}
+              >
+                <span className={`grid h-8 w-8 place-items-center rounded-xl ${view === n.key ? "bg-white/15" : "bg-surface-2 text-brand"}`}>{n.icon}</span>
+                <span className="flex-1">{n.label}</span>
+                {n.badge && (
+                  <span className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${view === n.key ? "bg-white/20" : badgeCls(n.tone)}`}>{n.badge}</span>
+                )}
+              </a>
+            ))}
+          </nav>
+          <div className="card-shadow mt-4 rounded-3xl border border-line bg-surface p-4 text-sm">
+            <p className="flex items-center gap-2 font-medium"><Dot tone={deviceTone} /> {deviceLabel}</p>
+            <p className="mt-1 font-mono text-2xl font-semibold tabular-nums">{info?.time?.synced && bNow ? bNow.toTimeString().slice(0, 8) : "--:--:--"}</p>
+            <p className="text-xs text-mute">Last report {ago(device.infoAt, now)}</p>
           </div>
-          <PowerSavingCard className="lg:col-span-4" info={info} online={online} now={now} onUnauthorized={toLogin} />
-          <WaterSettingsCard className="lg:col-span-8" info={info} online={online} now={now} onUnauthorized={toLogin} />
-        </div>
+        </aside>
 
-        {/* ---------- Network & device ---------- */}
-        <SectionTitle id="network" kicker="System" title="Network & device" />
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <LinkCard className="" snap={snap} online={online} now={now} fresh={fresh} sinceInfo={sinceInfo} />
-          <SignalCard className="" info={info} online={online} history={hist.rssi} onOpen={() => setWifiOpen(true)} />
+        <main className="min-w-0 flex-1 space-y-6">
+          {view === "overview" && (
+            <>
+              <FieldHero
+                name={info?.device.name ?? "AJ Farm Pilot"}
+                tone={deviceTone}
+                label={deviceLabel}
+                online={online}
+                lastReport={ago(device.infoAt, now)}
+                firmware={info?.device.firmware}
+                clock={info?.time?.synced ? bNow : null}
+                tz={info?.time?.tz}
+                stats={[
+                  {
+                    label: "Battery",
+                    value: bat ? (bat.present ? (bat.charging ? "⚡ Charging" : `${bat.percent}%`) : "USB") : "—",
+                    sub: bat?.present ? `${bat.voltage.toFixed(2)} V` : "power",
+                  },
+                  { label: "Tank", value: tank ? (tankPct !== null ? `${tankPct}%` : "No reading") : "—", sub: tank?.ok && tank.litres ? `≈ ${tank.litres.toLocaleString("en-IN")} L` : "water level" },
+                  { label: "Light", value: grid ? (grid.present ? "ON" : "OFF") : "—", sub: grid ? (grid.present ? `≈ ${grid.volts} V AC` : "power cut") : "mains" },
+                  { label: "Uptime", value: info ? duration(uptime) : "—", sub: "since boot" },
+                ]}
+                hint={!info && broker.connected
+                  ? <>No report yet. Flash the firmware and check it uses topic <code className="font-mono">{snap.topics.info}</code>.</>
+                  : null}
+              />
 
-          <Card>
-            <CardHead
-              title="WiFi"
-              icon={<IconWifi />}
-              right={
-                <button onClick={() => setWifiOpen(true)} className="h-8 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2">
-                  Change
-                </button>
-              }
-            />
-            {info ? (
-              <>
-                <div className="mb-3 flex items-center gap-4 rounded-2xl bg-surface-2 px-4 py-3">
-                  <Bars n={signal(info.wifi.rssi).bars} tone={signal(info.wifi.rssi).tone} />
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold">{info.wifi.ssid}</p>
-                    <p className="text-sm text-mute">{signal(info.wifi.rssi).label} · {info.wifi.rssi} dBm · ch {info.wifi.channel}</p>
-                  </div>
+              {/* Needs attention */}
+              {alerts.length > 0 && (
+                <div className="space-y-2">
+                  {alerts.map((a, i) => (
+                    <a key={i} href={`#${a.to}`} onClick={() => window.scrollTo({ top: 0 })} className="block transition hover:brightness-105">
+                      <Banner tone={a.tone}>
+                        <span className="flex items-center gap-3">
+                          <span className="flex-1">{a.text}</span>
+                          <span className="shrink-0 text-xs font-semibold text-mute">Open ›</span>
+                        </span>
+                      </Banner>
+                    </a>
+                  ))}
                 </div>
-                <Rows rows={[
-                  ["IP address", info.wifi.ip],
-                  ["Gateway", info.wifi.gateway],
-                  ["Subnet mask", info.wifi.subnet],
-                  ["DNS", info.wifi.dns],
-                  ["MAC address", info.wifi.mac],
-                  ["Access point", info.wifi.bssid],
-                  ["Hostname", info.wifi.hostname],
-                ]} />
-              </>
-            ) : <Empty />}
-          </Card>
+              )}
 
-          <Card>
-            <CardHead
-              title="Device"
-              icon={<IconChip />}
-              right={<RestartButton info={info} infoAt={device.infoAt} online={online} onUnauthorized={toLogin} />}
-            />
-            {info ? (
-              <Rows rows={[
-                ["Chip", `${info.device.chip} @ ${info.device.cpuMhz} MHz`],
-                ["Firmware", info.device.firmware],
-                ["Free memory", bytes(info.device.freeHeap)],
-                ["Uptime", duration(uptime)],
-                ["Board clock", info.time?.synced && bNow ? `${bNow.toLocaleString("en-IN", { hour12: false })} (${info.time.tz})` : "Not set"],
-                ["Device ID", info.device.id],
-              ]} />
-            ) : <Empty />}
-            <details className="group mt-4 rounded-2xl bg-surface-2 px-4 py-2 text-sm">
-              <summary className="cursor-pointer list-none py-1 font-medium text-mute group-open:text-ink">
-                <span className="inline-block transition group-open:rotate-90">›</span> MQTT topics
-              </summary>
-              <Rows rows={[
-                ["Status", snap.topics.status],
-                ["Info", snap.topics.info],
-                ["Output command", snap.topics.channelSet],
-                ["Output config", snap.topics.channelConfig],
-                ["Automation", snap.topics.automation],
-              ]} />
-            </details>
-          </Card>
-        </div>
+              <SectionTitle kicker="At a glance" title="All statuses" />
+              <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-4">
+                <StatusTile to="power" icon={<IconPlug />} label="Light (mains)"
+                  value={!grid ? "—" : grid.present ? "ON" : "OFF"}
+                  sub={!grid ? "no data" : grid.present ? `≈ ${grid.volts} V AC` : "running on battery"}
+                  tone={!online || !grid ? "idle" : grid.present ? "ok" : "bad"} />
+                <StatusTile to="power" icon={<IconBolt />} label="Battery"
+                  value={!bat ? "—" : !bat.present ? "USB" : bat.charging ? "Charging" : `${bat.percent}%`}
+                  sub={bat?.present ? `${bat.voltage.toFixed(2)} V${bat.charging ? " · ⚡" : ""}` : "no battery"}
+                  tone={!online || !bat?.present ? "idle" : bat.charging ? "ok" : bat.percent <= 20 ? "bad" : bat.percent <= 50 ? "warn" : "ok"} />
+                <StatusTile to="water" icon={<IconDrop />} label="Water tank"
+                  value={tankPct !== null ? `${tankPct}%` : tank ? "No reading" : "—"}
+                  sub={tank?.ok ? (tank.litres ? `≈ ${tank.litres.toLocaleString("en-IN")} L` : `${tank.distanceCm.toFixed(0)} cm`) : "JSN-SR04T"}
+                  tone={!online || tankPct === null ? "idle" : tankPct < (info?.automation?.drip.dryRun ?? 10) ? "bad" : tankPct <= (info?.automation?.fill.start ?? 30) ? "warn" : "ok"} />
+                <StatusTile to="power" icon={<IconLeafSave />} label="Power saving"
+                  value={!ps ? "—" : !ps.enabled ? "Off" : ps.active ? "Active" : "Armed"}
+                  sub={ps?.enabled ? `pumps stop at ${ps.limit}%` : "pumps not limited"}
+                  tone={!online || !ps ? "idle" : ps.active ? "warn" : ps.enabled ? "ok" : "idle"} />
+                <StatusTile to="lights" icon={<IconBulb />} label="Lights on"
+                  value={lights ? `${onCount} / ${lights.length}` : "—"}
+                  sub={lights ? `${lights.filter((c) => c.mode !== "manual").length} on schedule` : ""}
+                  tone={!online || !lights ? "idle" : onCount ? "ok" : "idle"} />
+                <StatusTile to="water" icon={<IconDrop />} label="Pumps running"
+                  value={pumps ? `${pumpsOn} / ${pumps.length}` : "—"}
+                  sub={pumpsBlocked.length ? `${pumpsBlocked.length} held off` : pumps ? "no blocks" : ""}
+                  tone={!online || !pumps ? "idle" : pumpsBlocked.length ? "warn" : pumpsOn ? "ok" : "idle"} />
+                <StatusTile to="network" icon={<IconWifi />} label="WiFi signal"
+                  value={info ? `${info.wifi.rssi} dBm` : "—"}
+                  sub={info ? `${signal(info.wifi.rssi).label} · ${info.wifi.ssid}` : ""}
+                  tone={!online || !info ? "idle" : signal(info.wifi.rssi).tone} />
+                <StatusTile to="network" icon={<IconChip />} label="Board"
+                  value={online ? (fresh ? "Online" : "Stale") : device.status === "offline" ? "Offline" : "—"}
+                  sub={info ? `firmware ${info.device.firmware}` : ""}
+                  tone={deviceTone} />
+              </div>
 
-        <p className="pb-2 text-center text-xs text-mute">AJ Farm Pilot · updates live over MQTT</p>
-      </main>
+              {/* Every output in one list */}
+              <SectionTitle kicker="Outputs" title="Lights & pumps" />
+              <Card>
+                {channels?.length ? (
+                  <ul className="divide-y divide-line">
+                    {channels.map((c) => {
+                      const k = c.kind ?? kindOf(c.id);
+                      const on = online && c.state === "ON";
+                      return (
+                        <li key={c.id}>
+                          <a href={`#${k === "light" ? "lights" : "water"}`} onClick={() => window.scrollTo({ top: 0 })}
+                            className="-mx-2 flex items-center gap-3 rounded-xl px-2 py-2.5 transition hover:bg-surface-2">
+                            <Lamp on={on} color={k === "light" ? "var(--bulb)" : "var(--water)"} size={14} />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate font-medium">{c.name}</span>
+                              <span className="block text-xs text-mute">
+                                {k === "light" ? "Light" : k === "drip" ? "Drip pump" : "Tank fill"} · {c.mode === "manual" ? "Manual" : c.mode === "level" ? "Auto by level" : "Schedule"}
+                                {online && c.block ? <span className="text-warn"> · {blockLabel(c.block)}</span> : null}
+                              </span>
+                            </span>
+                            <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${on ? "bg-ok/12 text-ok" : "bg-surface-2 text-mute"}`}>{on ? "ON" : "OFF"}</span>
+                          </a>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : <Empty />}
+              </Card>
+            </>
+          )}
+
+          {view === "lights" && (
+            <>
+              <SectionTitle
+                kicker="Control"
+                title="Lights"
+                right={lights ? <span className="text-sm text-mute">{onCount} of {lights.length} on</span> : null}
+              />
+              <p className="-mt-3 text-sm text-mute">Switch a light on or off, or open <b>Mode &amp; schedule</b> to run it by time.</p>
+              <SlotTiles
+                className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2"
+                channels={lights}
+                online={online}
+                boardNow={bNow}
+                timeSynced={!!info?.time?.synced}
+                status={slotStatus}
+                onManual={onManual}
+                onConfig={onConfig}
+              />
+            </>
+          )}
+
+          {view === "water" && (
+            <>
+              <SectionTitle
+                kicker="Irrigation"
+                title="Water & pumps"
+                right={pumps ? <span className="text-sm text-mute">{pumpsOn} of {pumps.length} running</span> : null}
+              />
+              <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
+                <TankCard className="xl:col-span-4" info={info} online={online} />
+                <div className="xl:col-span-8">
+                  <SlotTiles
+                    className="grid grid-cols-1 items-start gap-4 md:grid-cols-2"
+                    channels={pumps}
+                    online={online}
+                    boardNow={bNow}
+                    timeSynced={!!info?.time?.synced}
+                    status={slotStatus}
+                    onManual={onManual}
+                    onConfig={onConfig}
+                    automation={info?.automation}
+                    emptyText={online ? "Flash firmware 2.0 to get the drip and tank-fill pumps." : undefined}
+                  />
+                </div>
+              </div>
+              <WaterSettingsCard info={info} online={online} now={now} onUnauthorized={toLogin} />
+            </>
+          )}
+
+          {view === "power" && (
+            <>
+              <SectionTitle kicker="Energy" title="Power" />
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <BatteryCard className="" info={info} online={online} history={hist.volt} />
+                <GridCard info={info} online={online} />
+                <PowerSavingCard className="md:col-span-2" info={info} online={online} now={now} onUnauthorized={toLogin} />
+              </div>
+            </>
+          )}
+
+          {view === "network" && (
+            <>
+              <SectionTitle kicker="System" title="Network & device" />
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <LinkCard className="" snap={snap} online={online} now={now} fresh={fresh} sinceInfo={sinceInfo} />
+                <SignalCard className="" info={info} online={online} history={hist.rssi} onOpen={() => setWifiOpen(true)} />
+
+                <Card>
+                  <CardHead
+                    title="WiFi"
+                    icon={<IconWifi />}
+                    right={
+                      <button onClick={() => setWifiOpen(true)} className="h-8 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2">
+                        Change
+                      </button>
+                    }
+                  />
+                  {info ? (
+                    <>
+                      <div className="mb-3 flex items-center gap-4 rounded-2xl bg-surface-2 px-4 py-3">
+                        <Bars n={signal(info.wifi.rssi).bars} tone={signal(info.wifi.rssi).tone} />
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold">{info.wifi.ssid}</p>
+                          <p className="text-sm text-mute">{signal(info.wifi.rssi).label} · {info.wifi.rssi} dBm · ch {info.wifi.channel}</p>
+                        </div>
+                      </div>
+                      <Rows rows={[
+                        ["IP address", info.wifi.ip],
+                        ["Gateway", info.wifi.gateway],
+                        ["Subnet mask", info.wifi.subnet],
+                        ["DNS", info.wifi.dns],
+                        ["MAC address", info.wifi.mac],
+                        ["Access point", info.wifi.bssid],
+                        ["Hostname", info.wifi.hostname],
+                      ]} />
+                    </>
+                  ) : <Empty />}
+                </Card>
+
+                <Card>
+                  <CardHead
+                    title="Device"
+                    icon={<IconChip />}
+                    right={<RestartButton info={info} infoAt={device.infoAt} online={online} onUnauthorized={toLogin} />}
+                  />
+                  {info ? (
+                    <Rows rows={[
+                      ["Chip", `${info.device.chip} @ ${info.device.cpuMhz} MHz`],
+                      ["Firmware", info.device.firmware],
+                      ["Free memory", bytes(info.device.freeHeap)],
+                      ["Uptime", duration(uptime)],
+                      ["Board clock", info.time?.synced && bNow ? `${bNow.toLocaleString("en-IN", { hour12: false })} (${info.time.tz})` : "Not set"],
+                      ["Device ID", info.device.id],
+                    ]} />
+                  ) : <Empty />}
+                  <details className="group mt-4 rounded-2xl bg-surface-2 px-4 py-2 text-sm">
+                    <summary className="cursor-pointer list-none py-1 font-medium text-mute group-open:text-ink">
+                      <span className="inline-block transition group-open:rotate-90">›</span> MQTT topics
+                    </summary>
+                    <Rows rows={[
+                      ["Status", snap.topics.status],
+                      ["Info", snap.topics.info],
+                      ["Output command", snap.topics.channelSet],
+                      ["Output config", snap.topics.channelConfig],
+                      ["Automation", snap.topics.automation],
+                    ]} />
+                  </details>
+                </Card>
+              </div>
+            </>
+          )}
+
+          <p className="pb-2 text-center text-xs text-mute">AJ Farm Pilot · updates live over MQTT</p>
+        </main>
+      </div>
 
       {/* ---------- Mobile bottom bar ---------- */}
       <nav
@@ -373,27 +496,62 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
         className="card-shadow fixed inset-x-3 bottom-3 z-20 grid grid-cols-5 rounded-2xl border border-line bg-surface/90 p-1.5 backdrop-blur-md lg:hidden"
         style={{ paddingBottom: "max(.375rem, env(safe-area-inset-bottom))" }}
       >
-        {NAV.map((n) => (
-          <a key={n.href} href={n.href} className="flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium text-mute active:bg-surface-2">
+        {nav.map((n) => (
+          <a
+            key={n.key}
+            href={`#${n.key}`}
+            onClick={() => window.scrollTo({ top: 0 })}
+            aria-current={view === n.key ? "page" : undefined}
+            className={`relative flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium transition ${view === n.key ? "bg-brand text-brand-ink" : "text-mute active:bg-surface-2"}`}
+          >
             {n.icon}
             {n.label}
+            {n.key === "overview" && n.badge && (
+              <span className="absolute top-0.5 right-1/2 translate-x-4 rounded-full bg-warn px-1.5 text-[10px] font-bold text-white">{n.badge}</span>
+            )}
           </a>
         ))}
-        <button onClick={() => setWifiOpen(true)} className="flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium text-mute active:bg-surface-2">
-          <IconWifi />
-          WiFi
-        </button>
       </nav>
     </div>
   );
 }
 
-const NAV = [
-  { href: "#overview", label: "Overview", icon: <IconHome /> },
-  { href: "#lights", label: "Lights", icon: <IconBulb /> },
-  { href: "#water", label: "Water", icon: <IconDrop /> },
-  { href: "#network", label: "Network", icon: <IconLink /> },
-];
+/* ---------- menu (URL hash, so back/forward and bookmarks work) ---------- */
+
+const VIEWS = ["overview", "lights", "water", "power", "network"] as const;
+type View = (typeof VIEWS)[number];
+
+function subscribeHash(cb: () => void) {
+  window.addEventListener("hashchange", cb);
+  return () => window.removeEventListener("hashchange", cb);
+}
+
+function useView(): View {
+  const h = useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
+  return (VIEWS as readonly string[]).includes(h) ? (h as View) : "overview";
+}
+
+function badgeCls(tone?: Tone) {
+  return tone === "ok" ? "bg-ok/12 text-ok" : tone === "warn" ? "bg-warn/15 text-warn" : tone === "bad" ? "bg-bad/12 text-bad" : "bg-surface-2 text-mute";
+}
+
+function StatusTile({ to, icon, label, value, sub, tone }: { to: View; icon: ReactNode; label: string; value: string; sub: string; tone: Tone }) {
+  return (
+    <a
+      href={`#${to}`}
+      onClick={() => window.scrollTo({ top: 0 })}
+      className="card-shadow group flex min-w-0 flex-col rounded-3xl border border-line bg-surface p-4 transition hover:-translate-y-0.5 hover:border-brand/40"
+    >
+      <span className="flex items-center justify-between">
+        <span className="grid h-9 w-9 place-items-center rounded-xl bg-surface-2 text-brand">{icon}</span>
+        <Dot tone={tone} />
+      </span>
+      <span className="mt-3 text-xs font-medium uppercase tracking-wider text-mute">{label}</span>
+      <span className="mt-0.5 truncate text-2xl font-semibold tabular-nums" style={{ color: tone === "idle" ? undefined : toneColor[tone] }}>{value}</span>
+      <span className="truncate text-xs text-mute">{sub || " "}</span>
+    </a>
+  );
+}
 
 /* ---------- user menu ---------- */
 
@@ -419,9 +577,9 @@ function UserMenu({ user }: { user: string }) {
 /* ---------- hero: sky over a field ---------- */
 
 function FieldHero({
-  className, name, tone, label, online, lastReport, firmware, clock, tz, stats, hint,
+  className = "", name, tone, label, online, lastReport, firmware, clock, tz, stats, hint,
 }: {
-  className: string;
+  className?: string;
   name: string;
   tone: Tone;
   label: string;

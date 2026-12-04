@@ -10,7 +10,7 @@ export function LoginForm({ next }: { next: string }) {
   const [show, setShow] = useState(false);
 
   return (
-    <form action={action} className="mt-8 space-y-5">
+    <form action={action} className="space-y-5">
       <input type="hidden" name="next" value={next} />
 
       <div>

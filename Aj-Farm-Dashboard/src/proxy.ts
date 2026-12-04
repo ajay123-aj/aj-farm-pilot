@@ -23,5 +23,6 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/login", "/dashboard/:path*", "/api/:path*"],
+  // "/" is the public landing page, so it is not gated
+  matcher: ["/login", "/dashboard/:path*", "/api/:path*"],
 };

@@ -3,13 +3,21 @@
 import { useState } from "react";
 import type { AutomationSettings, Channel, ChannelMode, CycleRule, DailyRule, OnOff, OnceRule, ScheduleRule } from "@/lib/types";
 import {
-  DAYS, EVERY_DAY, MAX_RULES, NAME_MAX, UNITS, blockLabel, cleanName, describeRule, humanSeconds, kindOf, nextChange,
+  DAYS, EVERY_DAY, MAX_RULES, NAME_MAX, UNITS, blockLabel, cleanName, describeRule, kindOf, nextChange,
   normDateTime, sameRules, splitSeconds, unitSec, validateConfig, type UnitKey,
 } from "@/lib/channels";
 import { Bulb, PumpGlyph, Switch } from "./ui";
 
 const SLOT_COLORS = ["var(--bulb)", "#3b82f6", "#e5484d", "#a855f7", "var(--water)", "var(--water)"];
 export const slotColor = (id: number) => SLOT_COLORS[(id - 1) % SLOT_COLORS.length];
+/** 351 -> "5 min 51 s", 4000 -> "1 h 6 min" */
+function runFor(sec: number): string {
+  const s = Math.max(1, Math.floor(sec));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
 const MODE_LABEL: Record<ChannelMode, string> = { manual: "Manual", schedule: "Schedule", level: "Level" };
 
 export type SlotStatus = { pending: string | null; error: string | null };
@@ -97,7 +105,7 @@ export function SlotTiles({
               {pump ? <PumpGlyph on={lit} color={color} /> : <Bulb on={lit} color={color} />}
               <div className="min-w-0 flex-1 pt-1">
                 <h3 className="truncate text-lg font-semibold">{c.name}</h3>
-                <p className="text-xs text-mute">{pump ? (kind === "drip" ? "Drip" : "Tank fill") : "Light"} · relay {c.id} · GPIO {c.pin}</p>
+                <p className="truncate text-xs text-mute">Relay {c.id} · GPIO {c.pin}</p>
               </div>
               <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${auto ? "bg-info/12 text-info" : "bg-surface-2 text-mute"}`}>
                 {c.mode === "level" ? "Auto · level" : auto ? "Auto" : "Manual"}
@@ -111,7 +119,7 @@ export function SlotTiles({
                 </p>
                 <p className="mt-0.5 min-h-5 text-sm text-mute">
                   {lit && pump && c.onSec !== undefined
-                    ? `Running for ${humanSeconds(Math.max(1, c.onSec))}`
+                    ? `Running for ${runFor(c.onSec)}`
                     : c.mode === "level"
                       ? fill ? `Starts at ${fill.start}%, stops at ${fill.stop}%` : "Runs from the tank level"
                       : auto
