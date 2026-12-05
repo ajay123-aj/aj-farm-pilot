@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import type { BoardSummary } from "@/lib/types";
 import { Dot, type Tone } from "./ui";
 import { ago, duration, signal } from "./format";
+import { BoardContext } from "./board-context";
+import { RestartButton } from "./RestartButton";
 
 const STALE_MS = 35_000;   // boards report every 10 s; 3+ missed reports = stale (same as the board page)
 
@@ -125,7 +127,7 @@ export function BoardsOverview({ initial, serverTime, staff }: { initial: BoardS
 
       {shown.length ? (
         <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {shown.map(({ b, live }) => <li key={b.boardId}><BoardCard b={b} live={live} now={now} staff={staff} /></li>)}
+          {shown.map(({ b, live }) => <li key={b.boardId}><BoardCard b={b} live={live} now={now} staff={staff} onUnauthorized={() => router.push("/login?next=/dashboard")} /></li>)}
         </ul>
       ) : (
         <p className="rounded-2xl border border-dashed border-line px-4 py-10 text-center text-mute">No board matches.</p>
@@ -144,18 +146,20 @@ function Stat({ label, value, sub, tone }: { label: string; value: number; sub: 
   );
 }
 
-function BoardCard({ b, live, now, staff }: { b: BoardSummary; live: LiveKey; now: number; staff: boolean }) {
+function BoardCard({ b, live, now, staff, onUnauthorized }: {
+  b: BoardSummary; live: LiveKey; now: number; staff: boolean; onUnauthorized: () => void;
+}) {
   const st = LIVE[live];
   const up = live === "online";
   const known = b.infoAt !== null;
   const sig = b.wifi ? signal(b.wifi.rssi) : null;
   const uptime = b.uptimeSec !== null && up && b.infoAt ? b.uptimeSec + (now - b.infoAt) / 1000 : null;
 
+  const href = `/dashboard/${encodeURIComponent(b.boardId)}`;
   return (
-    <Link
-      href={`/dashboard/${encodeURIComponent(b.boardId)}`}
-      className="card-shadow group flex h-full flex-col rounded-3xl border border-line bg-surface p-5 transition hover:-translate-y-0.5 hover:border-brand/40 focus-visible:outline-2 focus-visible:outline-brand"
-    >
+    <article className="card-shadow group flex h-full flex-col rounded-3xl border border-line bg-surface transition hover:-translate-y-0.5 hover:border-brand/40 has-[a:focus-visible]:border-brand">
+    {/* Everything but the footer opens the board (the footer has its own buttons) */}
+    <Link href={href} className="flex flex-1 flex-col rounded-t-3xl p-5 pb-0 outline-none">
       <div className="flex items-start gap-3">
         <span className="mt-1.5"><Dot tone={st.tone} big /></span>
         <span className="min-w-0 flex-1">
@@ -211,13 +215,25 @@ function BoardCard({ b, live, now, staff }: { b: BoardSummary; live: LiveKey; no
         </ul>
       )}
 
-      <div className="mt-auto pt-4">
-        <div className="flex items-center justify-between gap-3 border-t border-line pt-3 text-xs text-mute">
-          <span>{b.firmware ? `firmware ${b.firmware}` : ""}</span>
-          <span className="text-sm font-semibold text-brand transition group-hover:translate-x-0.5">Open dashboard ›</span>
-        </div>
-      </div>
+      <span className="mt-auto block pt-3 text-xs text-mute">{b.firmware ? `firmware ${b.firmware}` : " "}</span>
     </Link>
+
+    <div className="mx-5 mt-3 mb-4 flex items-center justify-between gap-2 border-t border-line pt-3">
+      <BoardContext value={b.boardId}>
+        <RestartButton
+          name={b.name}
+          uptimeSec={b.uptimeSec}
+          infoAt={b.infoAt}
+          online={up}
+          onUnauthorized={onUnauthorized}
+          className="h-8 rounded-lg px-2.5 text-xs text-mute hover:text-ink"
+        />
+      </BoardContext>
+      <Link href={href} tabIndex={-1} className="text-sm font-semibold text-brand transition group-hover:translate-x-0.5">
+        Open dashboard ›
+      </Link>
+    </div>
+    </article>
   );
 }
 

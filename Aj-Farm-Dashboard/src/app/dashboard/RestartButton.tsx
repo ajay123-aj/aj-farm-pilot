@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { DeviceInfo } from "@/lib/types";
 import { AlertButton, AlertDialog } from "./Alert";
 import { useBoardApi } from "./board-context";
 
@@ -19,12 +18,16 @@ type Phase =
  * The restart counts as done once the board reports again with its uptime reset.
  */
 export function RestartButton({
-  info, infoAt, online, onUnauthorized,
+  name, uptimeSec, infoAt, online, onUnauthorized, className = "",
 }: {
-  info: DeviceInfo | null;
+  /** Board name for the popup. */
+  name?: string | null;
+  /** From the board's last report; the restart is done when it reports again with a lower one. */
+  uptimeSec: number | null | undefined;
   infoAt: number | null;
   online: boolean;
   onUnauthorized: () => void;
+  className?: string;
 }) {
   const api = useBoardApi();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -38,8 +41,8 @@ export function RestartButton({
 
   // The board is back once it reports again with its uptime reset
   const cameBack =
-    phase.kind === "waiting" && online && !!info &&
-    infoAt !== phase.prevInfoAt && info.device.uptimeSec < phase.prevUptime;
+    phase.kind === "waiting" && online && uptimeSec != null &&
+    infoAt !== phase.prevInfoAt && uptimeSec < phase.prevUptime;
 
   useEffect(() => {
     if (cameBack) later(6_000, { kind: "idle" });  // replaces the 90 s timeout
@@ -62,7 +65,7 @@ export function RestartButton({
         const { error } = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(error || `Request failed (${res.status})`);
       }
-      setPhase({ kind: "waiting", prevUptime: info?.device.uptimeSec ?? Infinity, prevInfoAt: infoAt });
+      setPhase({ kind: "waiting", prevUptime: uptimeSec ?? Infinity, prevInfoAt: infoAt });
       later(RESTART_TIMEOUT_MS, (p) =>
         p.kind === "waiting"
           ? { kind: "error", message: "The board has not come back after 90 s. Check its power and WiFi." }
@@ -82,12 +85,12 @@ export function RestartButton({
     if (!busy) setPhase({ kind: "idle" });
   };
 
-  const name = info?.device.name ?? "the board";
+  const boardName = name || "the board";
   const alert =
     phase.kind === "confirm" ? {
       icon: "warning" as const,
       title: "Restart the board?",
-      text: <><b className="text-ink">{name}</b> will reboot and go offline for about 10–30 seconds. Slots keep their saved mode and schedules.</>,
+      text: <><b className="text-ink">{boardName}</b> will reboot and go offline for about 10–30 seconds. Slots keep their saved mode and schedules.</>,
       actions: (
         <>
           <AlertButton onClick={close} autoFocus>Cancel</AlertButton>
@@ -134,7 +137,7 @@ export function RestartButton({
         onClick={() => { if (busy) setShow(true); else { if (timer.current) clearTimeout(timer.current); setPhase({ kind: "confirm" }); } }}
         disabled={!online && !busy}
         title={online ? "Reboot the ESP32 board" : "The board is offline"}
-        className="flex h-9 items-center gap-2 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+        className={`flex h-9 items-center gap-2 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60 ${className}`}
       >
         <RestartIcon spin={busy} />
         {phase.kind === "sending" ? "Sending…" : busy ? "Restarting…" : "Restart board"}

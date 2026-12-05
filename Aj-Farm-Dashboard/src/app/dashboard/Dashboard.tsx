@@ -502,7 +502,7 @@ export function Dashboard({
                   <CardHead
                     title="Device"
                     icon={<IconChip />}
-                    right={<RestartButton info={info} infoAt={device.infoAt} online={online} onUnauthorized={toLogin} />}
+                    right={<RestartButton name={info?.device.name} uptimeSec={info?.device.uptimeSec} infoAt={device.infoAt} online={online} onUnauthorized={toLogin} />}
                   />
                   {info ? (
                     <Rows rows={[
