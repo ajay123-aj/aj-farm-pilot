@@ -1,8 +1,14 @@
 #pragma once
 
 // ================== Device ==================
-#define FIRMWARE_VERSION       "2.0.0"
+#define FIRMWARE_VERSION       "2.1.1"
 #define DEVICE_NAME            "AJ Farm Pilot"
+
+// ================== Board ID ==================
+// Every board needs its own ID. Add the board on the dashboard first (Boards page): it gives you the
+// ID and the MQTT settings to paste here. Must be the SAME ID as on the dashboard.
+// Lowercase letters, digits and '-', 3-32 characters. All MQTT topics start with "aj-farm/<BOARD_ID>/".
+#define BOARD_ID               "farm-7mus"
 
 // ================== WiFi ==================
 // Must be the SAME router as the MQTT broker (192.168.29.x), and 2.4 GHz (ESP32 has no 5 GHz)
@@ -28,16 +34,17 @@
                                            // or the board goes back and does not save it
 
 // ================== MQTT ==================
+// Same broker, port, username and password as entered for this board on the dashboard.
 #define MQTT_BROKER            "192.168.29.137"
 #define MQTT_PORT              1883
 #define MQTT_USERNAME          ""        // leave empty if broker has no auth
 #define MQTT_PASSWORD          ""
-#define MQTT_CLIENT_PREFIX     "aj-farm-pilot-"
+#define MQTT_CLIENT_PREFIX     "aj-farm-" BOARD_ID "-"   // + chip MAC, unique per board
 #define MQTT_RETRY_INTERVAL_MS 5000UL
 #define MQTT_BUFFER_SIZE       8192      // info JSON with 6 channels x 6 rules is up to ~6 KB
 
-// Topics (dashboard uses the same ones - keep in sync with its MQTT_TOPIC_BASE in .env)
-#define MQTT_TOPIC_BASE        "aj-farm-pilot"
+// Topics: "aj-farm/<BOARD_ID>/..." - the dashboard builds the same ones from the board ID
+#define MQTT_TOPIC_BASE        "aj-farm/" BOARD_ID
 #define MQTT_TOPIC_STATUS      MQTT_TOPIC_BASE "/status"        // "online"/"offline" (retained, LWT)
 #define MQTT_TOPIC_INFO        MQTT_TOPIC_BASE "/info"          // JSON: device/WiFi/MQTT/battery/channels (retained)
 #define MQTT_TOPIC_CH_PREFIX   MQTT_TOPIC_BASE "/ch/"           // + "<n>/set" | "<n>/config" | "<n>/state"
@@ -52,6 +59,8 @@
 #define MQTT_TOPIC_RESTART      MQTT_TOPIC_BASE "/restart"       // dashboard -> board: "restart" = reboot the ESP32
 #define RESTART_DELAY_MS        1000UL                           // wait before rebooting so "offline" reaches the broker
 #define INFO_PUBLISH_INTERVAL_MS 10000UL                        // send details every 10 s
+#define INFO_MIN_GAP_MS          1000UL                         // after a change: at most one details report per second
+                                                                // (the small ch/<n>/state message is still sent at once)
 
 // ================== Relay outputs (channels) ==================
 //  1-4 : 230 V lights      (relay module A, 4 ch)

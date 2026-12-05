@@ -59,20 +59,20 @@ void AutomationService::apply(const Channel& c, bool& want, String& block) {
       if (level < 0) {
         _fillLevelWant = false;
         want = false;
-        block = _psActive ? "power-saving" : "no-sensor";
+        block = _psActive && !_s.bypass ? "power-saving" : "no-sensor";
         return;
       }
       if (level <= _s.fillStart) _fillLevelWant = true;
       if (level >= _s.fillStop) _fillLevelWant = false;
       want = _fillLevelWant;
     }
-    if (level >= 0 && level >= _s.fillStop) block = "tank-full";
+    if (!_s.bypass && level >= 0 && level >= _s.fillStop) block = "tank-full";
     else if (_restUntil) block = "rest";
   } else if (c.kind == ChannelKind::Drip) {
-    if (level >= 0 && level < _s.dryRun) block = "tank-empty";
+    if (!_s.bypass && level >= 0 && level < _s.dryRun) block = "tank-empty";
   }
 
-  if (_psActive) block = "power-saving";   // most important reason wins
+  if (_psActive && !_s.bypass) block = "power-saving";   // most important reason wins
 }
 
 // ---------- settings ----------
@@ -130,6 +130,7 @@ bool AutomationService::parse(const String& payload, AutoSettings& s, String& er
     else if (k == "tankFull") ok = cm(s.tankFullCm);
     else if (k == "fillMax") ok = mins(s.fillMaxMin);
     else if (k == "fillRest") ok = mins(s.fillRestMin);
+    else if (k == "bypass") s.bypass = v != 0;
     else if (k == "tankL") {
       if (v < 0 || v > 1000000) { err = "tankL out of range"; return false; }
       s.tankLitres = v;
@@ -146,7 +147,8 @@ String AutomationService::serialize(const AutoSettings& s) const {
   return "ps=" + String(s.psEnabled ? 1 : 0) + ";psLimit=" + String(s.psLimit) + ";psResume=" + String(s.psResume) +
          ";tankEmpty=" + String(s.tankEmptyCm) + ";tankFull=" + String(s.tankFullCm) + ";tankL=" + String(s.tankLitres) +
          ";fillStart=" + String(s.fillStart) + ";fillStop=" + String(s.fillStop) + ";dryRun=" + String(s.dryRun) +
-         ";fillMax=" + String(s.fillMaxMin) + ";fillRest=" + String(s.fillRestMin);
+         ";fillMax=" + String(s.fillMaxMin) + ";fillRest=" + String(s.fillRestMin) +
+         ";bypass=" + String(s.bypass ? 1 : 0);
 }
 
 void AutomationService::save() {
@@ -166,7 +168,8 @@ String AutomationService::toJson() const {
   j += "\"fill\":{\"start\":" + String(_s.fillStart) + ",\"stop\":" + String(_s.fillStop) +
        ",\"maxMin\":" + String(_s.fillMaxMin) + ",\"restMin\":" + String(_s.fillRestMin) +
        ",\"restLeftSec\":" + String(restLeftSec()) + "},";
-  j += "\"drip\":{\"dryRun\":" + String(_s.dryRun) + "}";
+  j += "\"drip\":{\"dryRun\":" + String(_s.dryRun) + "},";
+  j += "\"bypass\":" + String(_s.bypass ? "true" : "false");
   j += "}";
   return j;
 }

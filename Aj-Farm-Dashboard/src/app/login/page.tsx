@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ThemeButton } from "../theme";
 import Link from "next/link";
 import { Suspense } from "react";
 import { LoginForm } from "./LoginForm";
@@ -52,9 +53,12 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
       </section>
 
       <section className="flex flex-col p-6 sm:p-12">
-        <Link href="/" className="inline-flex w-fit items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium text-mute transition hover:bg-surface-2 hover:text-ink">
-          ‹ Back to home
-        </Link>
+        <div className="flex items-center justify-between gap-3">
+          <Link href="/" className="inline-flex w-fit items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium text-mute transition hover:bg-surface-2 hover:text-ink">
+            ‹ Back to home
+          </Link>
+          <ThemeButton />
+        </div>
         <div className="flex flex-1 items-center justify-center py-8">
           <div className="w-full max-w-sm">
             <div className="mb-8 flex items-center gap-3 text-lg font-semibold lg:hidden">
@@ -68,8 +72,10 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
               </Suspense>
             </div>
             <p className="mt-6 text-center text-sm text-mute">
-              Forgot the password? It is set by the admin in the dashboard&apos;s <code className="font-mono">.env.local</code> file
-              (<code className="font-mono">ADMIN_PASSWORD</code>).
+              New here? <Link href="/signup" className="font-medium text-brand hover:underline">Create an account</Link>
+            </p>
+            <p className="mt-2 text-center text-xs text-mute">
+              Forgot the password? Ask the admin to reset it.
             </p>
           </div>
         </div>

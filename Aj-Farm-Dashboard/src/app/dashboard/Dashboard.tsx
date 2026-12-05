@@ -1,20 +1,27 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { Channel, DeviceInfo, OnOff, Snapshot } from "@/lib/types";
+import type { BoardSummary, Channel, DeviceInfo, OnOff, Role, Snapshot } from "@/lib/types";
+import { BoardContext } from "./board-context";
 import { logout } from "../login/actions";
 import { ago, bytes, duration, signal } from "./format";
 import {
-  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconDrop, IconHome, IconLeafSave, IconLink, IconPlug, IconWifi,
+  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconDrop, IconHome, IconLeafSave, IconLink, IconPlug, IconWifi, IconChart,
   Lamp, Leaf, Ring, Rows, SectionTitle, Sparkline, toneColor, type Tone,
 } from "./ui";
-import { GridCard, PowerSavingCard, TankCard, WaterSettingsCard } from "./Water";
+import { GridCard, PowerSavingCard, SensorBypassCard, TankCard, WaterSettingsCard } from "./Water";
 import { blockLabel, kindOf } from "@/lib/channels";
 import { SlotTiles, configMatches, type ConfigPayload, type SlotStatus } from "./Channels";
 import { WifiButton, WifiDialog } from "./WifiDialog";
 import { RestartButton } from "./RestartButton";
+import { ActivityLog, RecentActivity } from "./ActivityLog";
+import { Reports } from "./Reports";
+import { accountLinks, roleName } from "./nav";
 import { LogoTile } from "../Brand";
+import { Menu } from "./Menu";
+import { ThemeButton, ThemeSwitch } from "../theme";
 
 const STALE_MS = 35_000;      // board reports every 10 s; 3+ missed reports = stale
 const CMD_TIMEOUT_MS = 6_000; // how long to wait for the board to confirm a change
@@ -39,7 +46,17 @@ function addPoint(h: History, info: DeviceInfo): History {
   };
 }
 
-export function Dashboard({ user, initial }: { user: string; initial: Snapshot }) {
+export function Dashboard({
+  user, role, board, boards, initial,
+}: {
+  user: string;
+  role: Role;
+  board: { boardId: string; name: string };
+  boards: BoardSummary[];
+  initial: Snapshot;
+}) {
+  const api = `/api/boards/${encodeURIComponent(board.boardId)}`;
+  const here = `/dashboard/${encodeURIComponent(board.boardId)}`;
   const [snap, setSnap] = useState<Snapshot>(initial);
   const [live, setLive] = useState<"connecting" | "live" | "lost">("connecting");
   const [now, setNow] = useState(() => initial.serverTime);
@@ -61,7 +78,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
 
   // Live updates from the server (Server-Sent Events)
   useEffect(() => {
-    const es = new EventSource("/api/events");
+    const es = new EventSource(`${api}/events`);
     es.onopen = () => setLive("live");
     es.onmessage = (e) => {
       const next = JSON.parse(e.data) as Snapshot;
@@ -84,7 +101,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
     };
     es.onerror = () => setLive("lost"); // EventSource retries on its own
     return () => es.close();
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -99,14 +116,14 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
     setStatus(id, { pending: label, error: null });
 
     try {
-      const res = await fetch(`/api/channels/${id}`, {
+      const res = await fetch(`${api}/channels/${id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       if (res.status === 401) {
         finish(id, null);
-        router.push("/login?next=/dashboard");
+        router.push(`/login?next=${here}`);
         return;
       }
       if (!res.ok) {
@@ -118,7 +135,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
     }
   }
 
-  const toLogin = () => router.push("/login?next=/dashboard");
+  const toLogin = () => router.push(`/login?next=${here}`);
 
   const onManual = (id: number, state: OnOff) =>
     send(id, { action: "set", state }, state === "ON" ? "Turning on…" : "Turning off…", (ch) => ch.state === state);
@@ -161,6 +178,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
   else if (!online) alerts.push({ tone: "bad", to: "network", text: <>The board is offline. Check its power and WiFi.</> });
   if (online && grid && !grid.present) alerts.push({ tone: "warn", to: "power", text: <><b>Light (mains) is OFF</b>. The farm is running on battery{bat?.present ? ` (${bat.percent}%)` : ""}.</> });
   if (online && ps?.active) alerts.push({ tone: "warn", to: "power", text: <><b>Power saving is on</b>: battery at or below {ps.limit}%, both pumps are held off until {ps.resume}% or charging.</> });
+  if (online && info?.automation?.bypass) alerts.push({ tone: "warn", to: "water", text: <><b>Sensor bypass is on</b>: pumps run on schedule without tank-level or battery checks.</> });
   if (online && bat?.present && bat.low && !bat.charging) alerts.push({ tone: "warn", to: "power", text: <>Battery is low: <b>{bat.percent}%</b> ({bat.voltage.toFixed(2)} V). Recharge it soon.</> });
   if (online && tank && !tank.ok) alerts.push({ tone: "warn", to: "water", text: <>No reading from the tank sensor. Check the JSN-SR04T wiring.</> });
   for (const p of pumpsBlocked) {
@@ -174,35 +192,47 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
     { key: "water", label: "Water", icon: <IconDrop />, badge: tankPct !== null ? `${tankPct}%` : undefined, tone: pumpsOn ? "ok" : "idle" },
     { key: "power", label: "Power", icon: <IconBolt />, badge: bat?.present ? (bat.charging ? "⚡" : `${bat.percent}%`) : undefined, tone: bat?.low ? "warn" : "idle" },
     { key: "network", label: "Network", icon: <IconWifi />, tone: "idle" },
+    { key: "history", label: "History", icon: <IconChart />, tone: "idle" },
   ];
   const current = nav.find((n) => n.key === view)!;
 
   return (
+    <BoardContext value={board.boardId}>
     <div className="flex-1 pb-24 lg:pb-0">
       {/* ---------- Header ---------- */}
       <header className="sticky top-0 z-20 px-3 pt-3 sm:px-6">
-        <div className="card-shadow mx-auto flex max-w-7xl items-center gap-2 rounded-2xl border border-line bg-surface/80 px-3 py-2 backdrop-blur-md sm:gap-3 sm:px-4">
-          <a href="#overview" className="flex min-w-0 items-center gap-2.5 font-semibold">
+        <div className="card-shadow relative mx-auto flex max-w-7xl items-center gap-2 rounded-2xl border border-line bg-surface/80 px-2 py-2 backdrop-blur-md sm:gap-3 sm:px-4">
+          {/* Logo + name: tablet/desktop only, a phone needs the room for the board name */}
+          <a href="#overview" className="hidden min-w-0 shrink-0 items-center gap-2.5 font-semibold sm:flex">
             <LogoTile size={36} />
-            <span className="block min-w-0 truncate leading-tight">
+            <span className="hidden leading-tight md:block">
               <span className="font-bold tracking-tight">AJ Farm</span>
-              <span className="block text-xs font-normal text-mute">
-                <span className="lg:hidden">{current.label}</span>
-                <span className="hidden lg:inline">Pilot console</span>
-              </span>
+              <span className="block text-xs font-normal text-mute">{current.label}</span>
             </span>
           </a>
 
-          <div className="ml-auto flex items-center gap-2">
+          <Link
+            href="/dashboard"
+            title="All boards"
+            aria-label="All boards"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1 rounded-xl border border-line text-lg text-mute transition hover:bg-surface-2 hover:text-ink sm:h-9 sm:w-auto sm:px-2.5 sm:text-sm sm:font-medium"
+          >
+            <span aria-hidden>‹</span><span className="hidden sm:inline">Boards</span>
+          </Link>
+          <BoardPicker current={board} boards={boards} section={current.label} tone={linkTone} />
+
+          <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Phone: the live state is the dot on the board button */}
             <span
-              className="inline-flex h-9 items-center gap-2 rounded-lg border border-line px-3 text-sm"
+              className="hidden h-9 items-center gap-2 rounded-lg border border-line px-3 text-sm sm:inline-flex"
               title={`Broker ${broker.connected ? "connected" : "disconnected"} · stream ${live}`}
             >
               <Dot tone={linkTone} />
-              <span className="hidden sm:inline">{!broker.connected ? "Broker down" : live === "live" ? "Live" : live === "lost" ? "Reconnecting…" : "Connecting…"}</span>
+              <span>{!broker.connected ? "Broker down" : live === "live" ? "Live" : live === "lost" ? "Reconnecting…" : "Connecting…"}</span>
             </span>
             <WifiButton info={info} online={online} onClick={() => setWifiOpen(true)} />
-            <UserMenu user={user} />
+            <ThemeButton className="hidden sm:grid" />
+            <UserMenu user={user} role={role} />
           </div>
         </div>
       </header>
@@ -267,7 +297,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
                   { label: "Uptime", value: info ? duration(uptime) : "—", sub: "since boot" },
                 ]}
                 hint={!info && broker.connected
-                  ? <>No report yet. Flash the firmware and check it uses topic <code className="font-mono">{snap.topics.info}</code>.</>
+                  ? <>No report yet. Flash the firmware with <code className="font-mono">BOARD_ID &quot;{board.boardId}&quot;</code> in Config.h (it reports on <code className="font-mono">{snap.topics.info}</code>).</>
                   : null}
               />
 
@@ -323,6 +353,15 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
                   tone={deviceTone} />
               </div>
 
+              <SectionTitle
+                kicker="History"
+                title="Recent activity"
+                right={<a href="#history" onClick={() => window.scrollTo({ top: 0 })} className="text-sm font-medium text-brand hover:underline">All activity & reports ›</a>}
+              />
+              <Card>
+                <RecentActivity url={`${api}/activity`} onUnauthorized={toLogin} />
+              </Card>
+
               {/* Every output in one list */}
               <SectionTitle kicker="Outputs" title="Lights & pumps" />
               <Card>
@@ -330,7 +369,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
                   <ul className="divide-y divide-line">
                     {channels.map((c) => {
                       const k = c.kind ?? kindOf(c.id);
-                      const on = online && c.state === "ON";
+                      const on = c.state === "ON";   // offline: last reported state, shown muted
                       return (
                         <li key={c.id}>
                           <a href={`#${k === "light" ? "lights" : "water"}`} onClick={() => window.scrollTo({ top: 0 })}
@@ -343,7 +382,12 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
                                 {online && c.block ? <span className="text-warn"> · {blockLabel(c.block)}</span> : null}
                               </span>
                             </span>
-                            <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${on ? "bg-ok/12 text-ok" : "bg-surface-2 text-mute"}`}>{on ? "ON" : "OFF"}</span>
+                            <span
+                              title={online ? undefined : "Last known state: the board is not reporting right now"}
+                              className={`rounded-full px-2.5 py-1 text-xs font-semibold ${on && online ? "bg-ok/12 text-ok" : on ? "bg-ok/8 text-ok/70" : "bg-surface-2 text-mute"}`}
+                            >
+                              {on ? "ON" : "OFF"}{online ? "" : " ?"}
+                            </span>
                           </a>
                         </li>
                       );
@@ -399,6 +443,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
                   />
                 </div>
               </div>
+              <SensorBypassCard info={info} online={online} now={now} onUnauthorized={toLogin} />
               <WaterSettingsCard info={info} online={online} now={now} onUnauthorized={toLogin} />
             </>
           )}
@@ -466,6 +511,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
                       ["Free memory", bytes(info.device.freeHeap)],
                       ["Uptime", duration(uptime)],
                       ["Board clock", info.time?.synced && bNow ? `${bNow.toLocaleString("en-IN", { hour12: false })} (${info.time.tz})` : "Not set"],
+                      ["Board ID", board.boardId],
                       ["Device ID", info.device.id],
                     ]} />
                   ) : <Empty />}
@@ -486,6 +532,8 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
             </>
           )}
 
+          {view === "history" && <History api={api} onUnauthorized={toLogin} />}
+
           <p className="pb-2 text-center text-xs text-mute">AJ Farm Pilot · updates live over MQTT</p>
         </main>
       </div>
@@ -493,7 +541,7 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
       {/* ---------- Mobile bottom bar ---------- */}
       <nav
         aria-label="Sections"
-        className="card-shadow fixed inset-x-3 bottom-3 z-20 grid grid-cols-5 rounded-2xl border border-line bg-surface/90 p-1.5 backdrop-blur-md lg:hidden"
+        className="card-shadow fixed inset-x-3 bottom-3 z-20 grid grid-cols-6 rounded-2xl border border-line bg-surface/90 p-1.5 backdrop-blur-md lg:hidden"
         style={{ paddingBottom: "max(.375rem, env(safe-area-inset-bottom))" }}
       >
         {nav.map((n) => (
@@ -513,13 +561,50 @@ export function Dashboard({ user, initial }: { user: string; initial: Snapshot }
         ))}
       </nav>
     </div>
+    </BoardContext>
   );
 }
 
 /* ---------- menu (URL hash, so back/forward and bookmarks work) ---------- */
 
-const VIEWS = ["overview", "lights", "water", "power", "network"] as const;
+const VIEWS = ["overview", "lights", "water", "power", "network", "history"] as const;
 type View = (typeof VIEWS)[number];
+
+/** History: analysis of the stored data, and the full activity log. */
+function History({ api, onUnauthorized }: { api: string; onUnauthorized: () => void }) {
+  const [tab, setTab] = useState<"analysis" | "log">("analysis");
+  return (
+    <>
+      <SectionTitle
+        kicker="History"
+        title={tab === "analysis" ? "Reports & analysis" : "Activity log"}
+        right={
+          <div role="tablist" aria-label="History" className="inline-flex rounded-xl border border-line bg-surface p-1">
+            {([["analysis", "Analysis"], ["log", "Activity log"]] as const).map(([k, l]) => (
+              <button
+                key={k}
+                role="tab"
+                aria-selected={tab === k}
+                onClick={() => setTab(k)}
+                className={`h-8 rounded-lg px-3 text-sm font-medium transition ${tab === k ? "bg-brand text-brand-ink" : "text-mute hover:bg-surface-2"}`}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+        }
+      />
+      <p className="-mt-3 text-sm text-mute">
+        {tab === "analysis"
+          ? "Run time, tank, battery and power cuts, from what the dashboard server has recorded for this board."
+          : "Everything this board did and every change people made, newest first."}
+      </p>
+      {tab === "analysis"
+        ? <Reports onUnauthorized={onUnauthorized} />
+        : <ActivityLog url={`${api}/activity`} categories={["output", "water", "power", "board", "network", "settings", "admin"]} onUnauthorized={onUnauthorized} />}
+    </>
+  );
+}
 
 function subscribeHash(cb: () => void) {
   window.addEventListener("hashchange", cb);
@@ -553,24 +638,82 @@ function StatusTile({ to, icon, label, value, sub, tone }: { to: View; icon: Rea
   );
 }
 
+/* ---------- board picker ---------- */
+
+const statusTone = (b: BoardSummary): Tone => (!b.brokerConnected ? "idle" : b.status === "online" ? "ok" : b.status === "offline" ? "bad" : "idle");
+
+function BoardPicker({ current, boards, section, tone }: {
+  current: { boardId: string; name: string }; boards: BoardSummary[]; section: string; tone: Tone;
+}) {
+  return (
+    <Menu
+      label="Switch board"
+      className="min-w-0 flex-1 sm:flex-none"
+      summaryClassName="flex h-10 min-w-0 items-center gap-2 rounded-xl border border-line px-3 hover:bg-surface-2 sm:h-9 sm:rounded-lg sm:max-w-60"
+      width="sm:w-72"
+      button={
+        <>
+          <Dot tone={tone} />
+          <span className="min-w-0 flex-1 leading-tight">
+            <span className="block truncate text-sm font-semibold">{current.name}</span>
+            <span className="block truncate text-[11px] text-mute sm:hidden">{section}</span>
+          </span>
+          <span aria-hidden className="text-mute transition group-open:rotate-180">▾</span>
+        </>
+      }
+    >
+      <p className="px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-mute">Boards</p>
+      {boards.map((b) => (
+        <Link
+          key={b.boardId}
+          href={`/dashboard/${encodeURIComponent(b.boardId)}`}
+          aria-current={b.boardId === current.boardId ? "page" : undefined}
+          className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 hover:bg-surface-2 ${b.boardId === current.boardId ? "bg-surface-2 font-semibold" : ""}`}
+        >
+          <Dot tone={statusTone(b)} />
+          <span className="min-w-0 flex-1 truncate">{b.name}</span>
+          <span className="shrink-0 font-mono text-xs text-mute">{b.boardId}</span>
+        </Link>
+      ))}
+      <div className="mt-1 border-t border-line pt-1">
+        <Link href="/dashboard" className="block rounded-xl px-3 py-2.5 hover:bg-surface-2">All boards</Link>
+        <Link href="/dashboard/boards" className="block rounded-xl px-3 py-2.5 hover:bg-surface-2">Add or edit boards</Link>
+      </div>
+    </Menu>
+  );
+}
+
 /* ---------- user menu ---------- */
 
-function UserMenu({ user }: { user: string }) {
+function UserMenu({ user, role }: { user: string; role: Role }) {
   return (
-    <details className="relative">
-      <summary
-        aria-label="Account"
-        className="grid h-9 w-9 cursor-pointer list-none place-items-center rounded-full bg-leaf/20 text-sm font-semibold uppercase text-brand [&::-webkit-details-marker]:hidden"
-      >
-        {user.slice(0, 1)}
-      </summary>
-      <div className="card-shadow absolute right-0 mt-2 w-52 rounded-2xl border border-line bg-surface p-2 text-sm">
-        <p className="px-3 py-2 text-mute">Signed in as <b className="text-ink">{user}</b></p>
-        <form action={logout}>
-          <button className="w-full rounded-xl px-3 py-2 text-left font-medium hover:bg-surface-2">Sign out</button>
-        </form>
+    <Menu
+      label="Account"
+      align="right"
+      width="sm:w-72"
+      summaryClassName="grid h-10 w-10 place-items-center rounded-full bg-gradient-to-br from-leaf/30 to-brand/25 text-sm font-bold uppercase text-brand ring-1 ring-line transition hover:ring-brand/40 sm:h-9 sm:w-9"
+      button={user.slice(0, 1)}
+    >
+      <div className="flex items-center gap-3 px-3 pt-2 pb-3">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-gradient-to-br from-leaf/30 to-brand/25 font-bold uppercase text-brand">{user.slice(0, 1)}</span>
+        <span className="min-w-0">
+          <span className="block truncate font-semibold text-ink">{user}</span>
+          <span className="block text-xs text-mute capitalize">{roleName(role)}</span>
+        </span>
       </div>
-    </details>
+      <div className="border-t border-line px-1 pt-3 pb-2">
+        <p className="mb-1.5 px-2 text-xs font-medium uppercase tracking-wider text-mute">Theme</p>
+        <ThemeSwitch />
+      </div>
+      <div className="border-t border-line pt-1">
+        {accountLinks(role).map((l) => (
+          <Link key={l.href} href={l.href} className="block rounded-xl px-3 py-2.5 font-medium hover:bg-surface-2">{l.label}</Link>
+        ))}
+      </div>
+      <form action={logout} className="mt-1 border-t border-line pt-1">
+        <button className="w-full rounded-xl px-3 py-2.5 text-left font-medium text-bad hover:bg-bad/10">Sign out</button>
+      </form>
+    </Menu>
   );
 }
 

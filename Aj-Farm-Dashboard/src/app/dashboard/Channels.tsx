@@ -86,13 +86,16 @@ export function SlotTiles({
         const kind = c.kind ?? kindOf(c.id);
         const pump = kind !== "light";
         const next = c.mode === "schedule" && boardNow ? nextChange(c.rules ?? [], boardNow) : null;
-        const lit = online && isOn;
+        // Board not reporting (e.g. a short WiFi drop): show its last reported state, marked as such,
+        // instead of a plain "Off" while the light may well be on
+        const lit = isOn;
+        const stale = !online;
         const blocked = online && !!c.block;
         const fill = automation?.fill;
         return (
           <article
             key={c.id}
-            className={`rise card-shadow relative flex min-w-0 flex-col overflow-hidden rounded-3xl border bg-surface p-5 transition border-line has-[details[open]]:border-brand/50 has-[details[open]]:ring-2 has-[details[open]]:ring-brand/15`}
+            className={`rise card-shadow relative flex min-w-0 flex-col overflow-hidden rounded-3xl border bg-surface p-5 transition border-line has-[details[open]]:border-brand/50 has-[details[open]]:ring-2 has-[details[open]]:ring-brand/15 ${stale ? "opacity-70 saturate-50" : ""}`}
             style={{ animationDelay: `${i * 60}ms` }}
           >
             {/* colour wash when lit */}
@@ -118,7 +121,9 @@ export function SlotTiles({
                   {st.pending ?? (isOn ? "On" : "Off")}
                 </p>
                 <p className="mt-0.5 min-h-5 text-sm text-mute">
-                  {lit && pump && c.onSec !== undefined
+                  {stale
+                    ? "Last known state · board not reporting"
+                    : lit && pump && c.onSec !== undefined
                     ? `Running for ${runFor(c.onSec)}`
                     : c.mode === "level"
                       ? fill ? `Starts at ${fill.start}%, stops at ${fill.stop}%` : "Runs from the tank level"

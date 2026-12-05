@@ -10,7 +10,7 @@
  *  GPIO 35          : ZMPT101B - mains (light) present or not
  *  GPIO 4 / 36      : JSN-SR04T tank level (Trig / Echo via 1k-2k divider)
  *
- *  MQTT topics (base = aj-farm-pilot, see src/config/Config.h):
+ *  MQTT topics (base = aj-farm/<BOARD_ID>, see src/config/Config.h):
  *    <base>/status          board -> "online"/"offline"                    (retained, last will)
  *    <base>/info            board -> JSON device/WiFi/MQTT/battery/time/channels (retained, every 10 s)
  *    <base>/ch/<n>/set      dashboard -> "ON"/"OFF"/"TOGGLE"   (slot must be in manual mode)
@@ -53,23 +53,38 @@ AutomationService automation(battery, grid, tank);
 ChannelService channels;
 
 unsigned long lastInfoPublish = 0;
+unsigned long lastStatusPublish = 0;
+bool infoDue = false;             // something changed: send a details report soon (INFO_MIN_GAP_MS)
+uint8_t stateDue = 0;             // bit n-1 set: ch/<n>/state could not be sent yet, retry
+unsigned long lastStateRetry = 0;
 unsigned long restartAt = 0;
 bool lastGrid = false, lastCharging = false, lastPs = false;   // millis() when a dashboard-requested reboot is due (0 = none)
 
+// A publish fails when the link is too slow (send buffer full) or down. The message is then kept
+// as "due" and sent again from loop(), so the dashboard never keeps a wrong ON/OFF.
 void publishChannelState(const Channel& c) {
   String topic = String(MQTT_TOPIC_CH_PREFIX) + c.id + "/state";
-  mqtt.publish(topic.c_str(), c.on ? "ON" : "OFF", true);
+  uint8_t bit = 1 << (c.id - 1);
+  if (mqtt.publish(topic.c_str(), c.on ? "ON" : "OFF", true)) stateDue &= ~bit;
+  else stateDue |= bit;
 }
 
 void publishInfo() {
-  // Re-assert "online" with every report: heals a stale retained "offline" (e.g. a last-will that
-  // the broker published late after a quick WiFi drop) within one report interval
-  if (!restartAt) mqtt.publish(MQTT_TOPIC_STATUS, "online", true);
-  String json = DeviceInfoService::buildJson(mqtt, wifi, battery, channels, grid, tank, automation);
-  if (!mqtt.publish(MQTT_TOPIC_INFO, json.c_str(), true)) {
-    LOG("MAIN", "Info publish failed (%u bytes)", json.length());
+  // Re-assert "online" every report interval: heals a stale retained "offline" (e.g. a last-will
+  // that the broker published late after a quick WiFi drop). Not with every change-triggered
+  // report, to keep traffic low when an output switches often.
+  if (!restartAt && (!lastStatusPublish || millis() - lastStatusPublish >= INFO_PUBLISH_INTERVAL_MS)) {
+    mqtt.publish(MQTT_TOPIC_STATUS, "online", true);
+    lastStatusPublish = millis();
   }
+  String json = DeviceInfoService::buildJson(mqtt, wifi, battery, channels, grid, tank, automation);
   lastInfoPublish = millis();
+  if (mqtt.publish(MQTT_TOPIC_INFO, json.c_str(), true)) {
+    infoDue = false;
+  } else {
+    infoDue = true;   // retried after INFO_MIN_GAP_MS
+    LOG("MAIN", "Info publish failed (%u bytes), will retry", json.length());
+  }
 }
 
 void handleWifiMessage(const String& topic, const String& payload) {
@@ -131,7 +146,7 @@ void handleMessage(const String& topic, const String& payload) {
 void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
-  LOG("MAIN", "%s v%s starting...", DEVICE_NAME, FIRMWARE_VERSION);
+  LOG("MAIN", "%s v%s starting... board ID '%s'", DEVICE_NAME, FIRMWARE_VERSION, BOARD_ID);
 
   TimeService::setZone();  // before channels.begin(): saved date/time rules need the time zone
 
@@ -157,14 +172,16 @@ void setup() {
   mqtt.subscribe(MQTT_TOPIC_AUTO_CONFIG);
   mqtt.onMessage(handleMessage);
   mqtt.onConnected([]() {
+    lastStatusPublish = millis();   // connect() has just published "online"
     for (uint8_t i = 0; i < channels.count(); i++) publishChannelState(channels.get(i));
     publishInfo();
   });
 
-  // Any slot change (manual, schedule or config) is reported straight away
+  // Any slot change (manual, schedule or config): the small ON/OFF state goes out at once,
+  // the full details report follows within INFO_MIN_GAP_MS (several quick changes share one)
   channels.onChange([](const Channel& c) {
     publishChannelState(c);
-    publishInfo();
+    infoDue = true;
   });
 }
 
@@ -205,6 +222,15 @@ void loop() {
     bool g = grid.present(), ch = automation.charging(), ps = automation.powerSaving();
     bool flipped = g != lastGrid || ch != lastCharging || ps != lastPs;
     lastGrid = g; lastCharging = ch; lastPs = ps;
-    if (flipped || millis() - lastInfoPublish >= INFO_PUBLISH_INTERVAL_MS) publishInfo();
+    // ON/OFF messages that did not go out (latest state of each output)
+    if (stateDue && millis() - lastStateRetry >= 500) {
+      lastStateRetry = millis();
+      for (uint8_t i = 0; i < channels.count(); i++) {
+        if (stateDue & (1 << i)) publishChannelState(channels.get(i));
+      }
+    }
+
+    unsigned long sinceInfo = millis() - lastInfoPublish;
+    if (flipped || (infoDue && sinceInfo >= INFO_MIN_GAP_MS) || sinceInfo >= INFO_PUBLISH_INTERVAL_MS) publishInfo();
   }
 }

@@ -14,7 +14,7 @@ export function LoginForm({ next }: { next: string }) {
       <input type="hidden" name="next" value={next} />
 
       <div>
-        <label htmlFor="username" className="mb-1.5 block text-sm font-medium">Username</label>
+        <label htmlFor="username" className="mb-1.5 block text-sm font-medium">Username, mobile or email</label>
         <input
           id="username"
           name="username"

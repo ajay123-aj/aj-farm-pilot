@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DeviceInfo } from "@/lib/types";
 import { AlertButton, AlertDialog } from "./Alert";
+import { useBoardApi } from "./board-context";
 
 const RESTART_TIMEOUT_MS = 90_000;  // boot + WiFi scan/join + MQTT connect, with margin
 
@@ -25,6 +26,7 @@ export function RestartButton({
   online: boolean;
   onUnauthorized: () => void;
 }) {
+  const api = useBoardApi();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -46,7 +48,7 @@ export function RestartButton({
   async function restart() {
     setPhase({ kind: "sending" });
     try {
-      const res = await fetch("/api/device", {
+      const res = await fetch(api("/device"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "restart" }),

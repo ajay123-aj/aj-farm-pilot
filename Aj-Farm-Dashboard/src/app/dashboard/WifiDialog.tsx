@@ -1,5 +1,6 @@
 "use client";
 
+import { useBoardApi } from "./board-context";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { DeviceInfo, Snapshot, WifiNetwork } from "@/lib/types";
 import { signal } from "./format";
@@ -29,7 +30,7 @@ export function WifiButton({ info, online, onClick }: { info: DeviceInfo | null;
     <button
       onClick={onClick}
       title="Board WiFi"
-      className="flex h-9 max-w-52 items-center gap-2 rounded-lg border border-line px-3 font-medium hover:bg-surface-2"
+      className="flex h-10 w-10 max-w-52 shrink-0 items-center justify-center gap-2 rounded-xl border border-line font-medium hover:bg-surface-2 sm:h-9 sm:w-auto sm:justify-start sm:rounded-lg sm:px-3"
     >
       <WifiIcon bars={sig?.bars ?? 0} tone={sig?.tone ?? "idle"} />
       <span className="hidden truncate sm:inline">{online && info ? info.wifi.ssid : "WiFi"}</span>
@@ -48,6 +49,7 @@ export function WifiDialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const jobId = useRef(0);
+  const api = useBoardApi();
   const [job, setJob] = useState<Job | null>(null);
   const [picked, setPicked] = useState<string | null>(null);  // ssid, or "" for a hidden network
   const [hiddenSsid, setHiddenSsid] = useState("");
@@ -73,7 +75,7 @@ export function WifiDialog({
 
     const fail = (error: string) => setJob((j) => (j && j.id === id ? { ...j, error } : j));
     try {
-      const res = await fetch("/api/wifi", {
+      const res = await fetch(api("/wifi"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: kind, ...body }),

@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --bg: #f3f5ee;
   --surface: #ffffff;
   --surface-2: #eef2e8;
@@ -21,8 +22,33 @@
   --glow-b: rgb(245 184 28 / .10);
 }
 
+/* Dark colours: chosen in the app (data-theme="dark", see src/app/theme.tsx) or, on Auto, from the
+   phone / computer setting. Keep the two blocks the same. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b110e;
+  --surface: #131b16;
+  --surface-2: #1a241e;
+  --ink: #e7eee9;
+  --mute: #94a39a;
+  --line: #253229;
+  --brand: #2f8a55;
+  --brand-ink: #ffffff;
+  --leaf: #8cc84b;
+  --ok: #3ccf7c;
+  --warn: #e0a743;
+  --bad: #ff6b5e;
+  --bulb: #ffd24a;
+  --info: #6ea4ff;
+  --water: #4fb3ea;
+  --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 12px 32px -16px rgb(0 0 0 / .6);
+  --glow-a: rgb(140 200 75 / .08);
+  --glow-b: rgb(255 210 74 / .05);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #0b110e;
     --surface: #131b16;
     --surface-2: #1a241e;

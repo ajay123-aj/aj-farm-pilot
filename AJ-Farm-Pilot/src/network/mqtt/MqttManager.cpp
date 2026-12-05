@@ -42,6 +42,7 @@ void MqttManager::connect() {
   if (ok) {
     _connectedSince = millis();
     _reconnects++;
+    _net.setNoDelay(true);   // send small messages (ch/<n>/state) at once instead of batching them
     setState(ConnectionState::Connected);
     _client.publish(MQTT_TOPIC_STATUS, "online", true);
     for (uint8_t i = 0; i < _subCount; i++) {

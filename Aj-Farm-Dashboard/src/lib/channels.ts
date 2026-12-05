@@ -182,7 +182,7 @@ export function automationInput(a: AutomationSettings): AutomationInput {
     ps: a.powerSaving.enabled, psLimit: a.powerSaving.limit, psResume: a.powerSaving.resume,
     tankEmpty: a.tank.emptyCm, tankFull: a.tank.fullCm, tankL: a.tank.litres,
     fillStart: a.fill.start, fillStop: a.fill.stop, dryRun: a.drip.dryRun,
-    fillMax: a.fill.maxMin, fillRest: a.fill.restMin,
+    fillMax: a.fill.maxMin, fillRest: a.fill.restMin, bypass: !!a.bypass,
   };
 }
 
@@ -203,6 +203,7 @@ export function validateAutomation(a: AutomationInput): string | null {
   }
   if (!int(a.tankL) || a.tankL < 0 || a.tankL > 1_000_000) return "Tank size must be 0-1,000,000 litres.";
   if (typeof a.ps !== "boolean") return "Power saving must be on or off.";
+  if (typeof a.bypass !== "boolean") return "Sensor bypass must be on or off.";
   if (a.psResume < a.psLimit) return "Resume % must be at or above the power-saving limit.";
   if (a.fillStart >= a.fillStop) return "Fill start % must be below fill stop %.";
   if (a.tankFull >= a.tankEmpty) return "Full-line distance must be smaller than the empty (bottom) distance.";

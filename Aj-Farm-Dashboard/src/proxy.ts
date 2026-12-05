@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, verifyToken } from "@/lib/session";
+import { SESSION_COOKIE, verifyToken } from "@/lib/token";
 
 // Optimistic gate: send logged-out users to /login, and logged-in users away from it.
 // Each page / API route still checks the session itself.
@@ -7,7 +7,9 @@ export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const session = verifyToken(req.cookies.get(SESSION_COOKIE)?.value);
 
-  if (pathname.startsWith("/login")) {
+  if (pathname === "/api/visit") return NextResponse.next();   // public: main-page visit counter
+
+  if (pathname.startsWith("/login") || pathname.startsWith("/signup")) {
     return session ? NextResponse.redirect(new URL("/dashboard", req.url)) : NextResponse.next();
   }
 
@@ -24,5 +26,5 @@ export function proxy(req: NextRequest) {
 
 export const config = {
   // "/" is the public landing page, so it is not gated
-  matcher: ["/login", "/dashboard/:path*", "/api/:path*"],
+  matcher: ["/login", "/signup", "/dashboard/:path*", "/api/:path*"],
 };

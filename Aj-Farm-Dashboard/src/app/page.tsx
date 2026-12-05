@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { LogoTile } from "./Brand";
+import { VisitTracker } from "./VisitTracker";
+import { ContactForm } from "./ContactForm";
+import { ThemeButton } from "./theme";
 
 export const metadata: Metadata = {
   title: "AJ Farm · Smart farm control from your phone",
@@ -9,10 +12,11 @@ export const metadata: Metadata = {
     "Lights, drip irrigation, tank filling, water level, mains power and battery: watch and control your farm live from one simple dashboard.",
 };
 
-/* Public landing page. The dashboard itself is behind /login. */
+/* Public landing page. New clients sign up at /signup; the dashboard is behind /login. */
 export default function Home() {
   return (
     <div className="flex flex-1 flex-col">
+      <VisitTracker />
       <SiteHeader />
       <main className="flex-1">
         <Hero />
@@ -21,6 +25,7 @@ export default function Home() {
         <Safety />
         <Hardware />
         <Cta />
+        <Contact />
       </main>
       <footer className="border-t border-line px-4 py-8 text-center text-sm text-mute">
         <p className="flex items-center justify-center gap-2 font-medium text-ink">
@@ -46,13 +51,20 @@ function SiteHeader() {
           </span>
         </Link>
         <nav aria-label="Page" className="ml-6 hidden items-center gap-1 text-sm md:flex">
-          {[["#features", "Features"], ["#how", "How it works"], ["#safety", "Safety"], ["#hardware", "Hardware"]].map(([h, l]) => (
+          {[["#features", "Features"], ["#how", "How it works"], ["#safety", "Safety"], ["#hardware", "Hardware"], ["#contact", "Contact"]].map(([h, l]) => (
             <a key={h} href={h} className="rounded-lg px-3 py-1.5 text-mute transition hover:bg-surface-2 hover:text-ink">{l}</a>
           ))}
         </nav>
+        <ThemeButton className="ml-auto h-10 w-10 rounded-xl" />
+        <Link
+          href="/signup"
+          className="hidden h-10 items-center rounded-xl border border-line px-4 text-sm font-semibold transition hover:bg-surface-2 sm:inline-flex"
+        >
+          Sign up
+        </Link>
         <Link
           href="/login"
-          className="ml-auto inline-flex h-10 items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-brand-ink shadow-sm transition hover:brightness-110"
+          className="inline-flex h-10 items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-brand-ink shadow-sm transition hover:brightness-110"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3" />
@@ -98,12 +110,12 @@ function Hero() {
               all from one simple screen, wherever you are.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
-              <Link href="/login" className="inline-flex h-12 items-center rounded-xl bg-white px-6 font-semibold text-[#14532d] shadow-lg transition hover:brightness-95">
+              <Link href="/signup" className="inline-flex h-12 items-center rounded-xl bg-white px-6 font-semibold text-[#14532d] shadow-lg transition hover:brightness-95">
+                Create an account
+              </Link>
+              <Link href="/login" className="inline-flex h-12 items-center rounded-xl border border-white/35 px-6 font-semibold transition hover:bg-white/10">
                 Sign in to your farm
               </Link>
-              <a href="#features" className="inline-flex h-12 items-center rounded-xl border border-white/35 px-6 font-semibold transition hover:bg-white/10">
-                See what it does
-              </a>
             </div>
             <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-white/80">
               <li>✓ Works on any phone</li>
@@ -249,7 +261,7 @@ function Safety() {
     ["Motor rest", "The well motor stops after a maximum run time and rests before starting again."],
     ["Battery protection", "Power saving keeps the controller alive instead of draining the battery on pumps."],
     ["Safe restarts", "After a reboot, pumps stay off until you or the schedule turn them on."],
-    ["Private login", "Only your admin account can see or change anything."],
+    ["Private login", "Each account sees and controls only its own boards."],
   ];
   return (
     <section id="safety" className="scroll-mt-24 px-3 py-16 sm:px-6 sm:py-20">
@@ -309,10 +321,62 @@ function Cta() {
       <div className="card-shadow mx-auto flex max-w-4xl flex-col items-center rounded-[2rem] border border-line bg-surface px-6 py-12 text-center">
         <LogoTile size={56} />
         <h2 className="mt-4 text-3xl font-semibold tracking-tight sm:text-4xl">Ready to check on your farm?</h2>
-        <p className="mt-3 max-w-lg text-mute">Sign in to see live status and control your lights and pumps.</p>
-        <Link href="/login" className="mt-7 inline-flex h-12 items-center rounded-xl bg-brand px-8 font-semibold text-brand-ink shadow-sm transition hover:brightness-110">
-          Sign in
-        </Link>
+        <p className="mt-3 max-w-lg text-mute">Create an account, add your board, and see live status and control your lights and pumps.</p>
+        <div className="mt-7 flex flex-wrap justify-center gap-3">
+          <Link href="/signup" className="inline-flex h-12 items-center rounded-xl bg-brand px-8 font-semibold text-brand-ink shadow-sm transition hover:brightness-110">
+            Create an account
+          </Link>
+          <Link href="/login" className="inline-flex h-12 items-center rounded-xl border border-line px-8 font-semibold transition hover:bg-surface-2">
+            Sign in
+          </Link>
+        </div>
+        <p className="mt-5 text-sm text-mute">
+          Questions first? <a href="#contact" className="font-medium text-brand hover:underline">Contact us</a>
+        </p>
+      </div>
+    </section>
+  );
+}
+
+/* ---------------- contact ---------------- */
+
+function Contact() {
+  const points: { icon: ReactNode; title: string; text: string }[] = [
+    { icon: <I.Leaf />, title: "Free advice for your farm", text: "Tell us your lights, pumps and tank. We suggest what you need." },
+    { icon: <I.Plug />, title: "Help with parts & wiring", text: "Which relay, sensor and battery to buy, and how to connect them." },
+    { icon: <I.Clock />, title: "Quick reply", text: "We call or email you back, usually within one working day." },
+  ];
+  return (
+    <section id="contact" className="scroll-mt-24 px-3 pb-16 sm:px-6 sm:pb-20">
+      <div className="card-shadow mx-auto grid max-w-6xl overflow-hidden rounded-[2rem] border border-line bg-surface lg:grid-cols-[1fr_1.2fr]">
+        <div
+          className="relative isolate px-6 py-10 text-white sm:px-10 sm:py-12"
+          style={{ background: "linear-gradient(165deg, #0f3d26 0%, #1f6a3c 55%, #4f8f33 100%)" }}
+        >
+          <svg className="absolute inset-0 -z-10 h-full w-full" viewBox="0 0 400 400" preserveAspectRatio="xMidYMax slice" aria-hidden>
+            <circle cx="340" cy="70" r="60" fill="#ffd24a" opacity=".12" />
+            <path d="M0 330 C100 300 220 320 400 300 V400 H0Z" fill="#000" opacity=".15" />
+          </svg>
+          <p className="text-xs font-semibold uppercase tracking-[.14em] text-[#b8f0c8]">Contact us</p>
+          <h2 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">Talk to us about your farm</h2>
+          <p className="mt-3 text-white/80">Leave your name, mobile and email. We&apos;ll get back to you to help you set up AJ Farm.</p>
+          <ul className="mt-8 space-y-5">
+            {points.map((p) => (
+              <li key={p.title} className="flex gap-3">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/12">{p.icon}</span>
+                <span>
+                  <span className="block font-semibold">{p.title}</span>
+                  <span className="block text-sm text-white/75">{p.text}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="px-6 py-10 sm:px-10 sm:py-12">
+          <h3 className="text-xl font-semibold">Send us a message</h3>
+          <p className="mt-1 mb-6 text-sm text-mute">Fields marked <span className="text-bad">*</span> are required.</p>
+          <ContactForm />
+        </div>
       </div>
     </section>
   );

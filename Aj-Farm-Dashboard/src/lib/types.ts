@@ -35,6 +35,8 @@ export type AutomationSettings = {
   tank: { emptyCm: number; fullCm: number; litres: number };
   fill: { start: number; stop: number; maxMin: number; restMin: number; restLeftSec: number };
   drip: { dryRun: number };
+  /** Pumps ignore the tank-level and battery guards (firmware 2.1+). */
+  bypass?: boolean;
 };
 
 /** What the dashboard sends to change automation settings (flat, matches the board's keys). */
@@ -50,6 +52,7 @@ export type AutomationInput = {
   dryRun: number;
   fillMax: number;
   fillRest: number;
+  bypass: boolean;
 };
 
 // Shape of the JSON the ESP32 publishes on <base>/info (firmware 1.4+)
@@ -126,4 +129,195 @@ export type Snapshot = {
   };
   topics: { status: string; info: string; channelSet: string; channelConfig: string; automation: string };
   serverTime: number;
+};
+
+/* ---------------- dashboard users ---------------- */
+
+/**
+ * master = super admin from .env.local: everything, incl. sub-admins and visitor leads.
+ * admin  = sub-admin: manages clients and every board.
+ * client = signed up on the main page: sees only the boards they own.
+ */
+export type Role = "master" | "admin" | "client";
+
+/** A user as shown on the Users page (never includes the password hash). */
+export type UserView = {
+  id: number;
+  username: string;
+  fullName: string;
+  mobile: string;
+  email: string | null;
+  role: Role;
+  active: boolean;
+  lastLoginAt: string | null;   // "2026-12-05 14:00:00" (database time)
+  createdAt: string;
+  createdBy: string | null;     // username of the admin who added it; null = signed up / env
+  boards: number;               // boards this user owns
+  signupSource: string | null;  // clients: where they came from ("Direct", "google.com", utm_source)
+};
+
+/** Everything about one user, for the super admin / sub-admin detail page. */
+export type UserDetail = UserView & {
+  signupIp: string | null;
+  signupReferrer: string | null;
+  /** Main-page visits by this person's browser (before and after signing up). */
+  visits: { at: string; path: string; source: string; device: string | null; browser: string | null; os: string | null; ip: string | null }[];
+  visitCount: number;
+  firstVisitAt: string | null;
+};
+
+/* ---------------- boards ---------------- */
+
+/** A board as shown in the dashboard (the MQTT password is never sent to the browser). */
+export type BoardView = {
+  id: number;
+  boardId: string;       // BOARD_ID in the firmware's Config.h
+  name: string;
+  mqttHost: string;
+  mqttPort: number;
+  mqttUsername: string;
+  hasPassword: boolean;
+  createdAt: string;
+  ownerId: number | null;        // client who owns it; null = not given to a client
+  ownerName: string | null;      // owner's username
+};
+
+/** Board list entry with its live state (Boards page and board picker). */
+export type BoardSummary = Pick<BoardView, "boardId" | "name" | "ownerName"> & {
+  status: "online" | "offline" | "unknown";
+  brokerConnected: boolean;
+  /** When the board's last report arrived (server ms); null = none yet. Details below are from it. */
+  infoAt: number | null;
+  firmware: string | null;
+  uptimeSec: number | null;
+  wifi: { ssid: string; rssi: number } | null;
+  battery: { percent: number; charging: boolean; low: boolean } | null;
+  /** Mains (light) present; null = no sensor reading. */
+  mains: boolean | null;
+  /** Tank % (null = no reading). */
+  tank: number | null;
+  lights: { on: number; total: number } | null;
+  pumps: { on: number; total: number } | null;
+  /** Short warnings from the last report ("Mains off", "Battery low"...). */
+  warnings: string[];
+};
+
+/* ---------------- activity history & reports ---------------- */
+
+export type ActivitySource = "board" | "user" | "system";
+export type ActivityCategory = "output" | "power" | "water" | "board" | "network" | "settings" | "admin" | "auth";
+export type ActivityLevel = "info" | "ok" | "warn" | "bad";
+
+/** One line of the activity log. at = farm local time "2026-12-05 14:00:00". */
+export type ActivityItem = {
+  id: number;
+  at: string;
+  boardId: string | null;
+  source: ActivitySource;
+  category: ActivityCategory;
+  type: string;
+  level: ActivityLevel;
+  channelId: number | null;
+  username: string | null;
+  message: string;
+};
+
+/** A page of the log, newest first. next = pass as ?before= for older items (null = no more). */
+export type ActivityPage = { items: ActivityItem[]; next: number | null };
+
+/** Report range: last 24 hours (hourly buckets) or last 7 / 30 days (daily buckets). */
+export type ReportRange = "24h" | "7d" | "30d";
+
+/** Reports page data for one board (times are farm local). */
+export type Analytics = {
+  range: ReportRange;
+  from: string;
+  to: string;
+  /** Bucket labels: "14:00" (24h) or "2026-12-05" (days). */
+  buckets: string[];
+  bucketSec: number;
+  outputs: {
+    id: number;
+    name: string;
+    kind: ChannelKind;
+    totalSec: number;
+    runs: number;
+    longestSec: number;
+    perBucket: number[];   // seconds ON in each bucket
+  }[];
+  tank: {
+    points: { at: string; pct: number | null }[];
+    minPct: number | null;
+    maxPct: number | null;
+    filledL: number | null;   // ≈ litres that came in (level going up)
+    usedL: number | null;     // ≈ litres that went out (level going down)
+  };
+  battery: { points: { at: string; pct: number | null; v: number | null }[]; minPct: number | null; avgPct: number | null };
+  grid: {
+    outages: number;
+    offSec: number;
+    longestSec: number;
+    recent: { start: string; end: string | null; sec: number }[];
+  };
+  board: {
+    offlineSec: number;
+    offlineCount: number;
+    reboots: number;
+    avgRssi: number | null;
+    /** Share of the range the board was online, of the time the dashboard was watching (null = no data). */
+    onlinePct: number | null;
+  };
+  powerSavingSec: number;
+  userActions: number;
+  readingsCount: number;
+};
+
+/* ---------------- main-page visitors & leads (super admin) ---------------- */
+
+export type LeadsRange = "7d" | "30d" | "90d";
+
+export type ContactStatus = "new" | "contacted" | "closed";
+
+/** One "Contact us" request from the main page. */
+export type ContactRequest = {
+  id: number; at: string; fullName: string; mobile: string; email: string; message: string | null;
+  source: string; ip: string | null; status: ContactStatus; updatedAt: string | null;
+  /** Account made later from the same browser (or with the same email / mobile). */
+  user: { id: number; username: string } | null;
+};
+
+/** One page of a table: items, total rows, 1-based page number and rows per page. */
+export type Paged<T> = { items: T[]; total: number; page: number; size: number };
+
+export type LeadTable = "visits" | "signups" | "contacts";
+
+/** One recorded main-page visit. */
+export type LeadVisit = {
+  id: number; at: string; source: string; device: string | null; browser: string | null; os: string | null;
+  ip: string | null; path: string; referrer: string | null; user: { id: number; username: string } | null;
+};
+
+/** One public sign-up (client created on the main page). */
+export type LeadSignup = {
+  id: number; username: string; fullName: string; email: string | null; mobile: string; createdAt: string;
+  source: string | null; visitsBefore: number; boards: number; lastLoginAt: string | null; active: boolean;
+};
+
+/** Contact requests page, with how many there are of each status. */
+export type ContactPage = Paged<ContactRequest> & { counts: Record<ContactStatus | "all", number> };
+
+export type LeadsReport = {
+  range: LeadsRange;
+  days: string[];                 // "2026-12-05", oldest first
+  visitsPerDay: number[];
+  signupsPerDay: number[];
+  contactsPerDay: number[];
+  totals: { visits: number; visitors: number; signups: number; conversionPct: number | null; today: number; contacts: number; contactsNew: number };
+  sources: { name: string; visits: number; signups: number }[];
+  devices: { name: string; visits: number }[];
+  browsers: { name: string; visits: number }[];
+  /** First page of each table; the pages after it come from GET /api/leads/[table]. */
+  visits: Paged<LeadVisit>;
+  signups: Paged<LeadSignup>;
+  contacts: ContactPage;
 };

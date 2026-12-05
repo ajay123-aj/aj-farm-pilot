@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import type { AutomationInput, AutomationSettings, DeviceInfo } from "@/lib/types";
 import { automationInput, sameAutomation, validateAutomation } from "@/lib/channels";
+import { useBoardApi } from "./board-context";
 import { Card, CardHead, Empty, IconDrop, IconLeafSave, IconPlug, Switch, TankGlyph, toneColor, type Tone } from "./ui";
 
 const CMD_TIMEOUT_MS = 6_000;
@@ -110,6 +111,7 @@ export function GridCard({ className = "", info, online }: { className?: string;
 type Pending = { target: AutomationInput; at: number } | null;
 
 function useAutomationSender(onUnauthorized: () => void) {
+  const api = useBoardApi();
   const [pending, setPending] = useState<Pending>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -117,7 +119,7 @@ function useAutomationSender(onUnauthorized: () => void) {
     setPending({ target, at: Date.now() });
     setError(null);
     try {
-      const res = await fetch("/api/automation", {
+      const res = await fetch(api("/automation"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(target),
@@ -185,6 +187,45 @@ export function PowerSavingCard({
           />
         </>
       )}
+      {busy && <p className="mt-2 text-sm text-mute">Saving…</p>}
+      {(error || timedOut) && <p role="alert" className="mt-2 text-sm text-bad">{error ?? "The board did not confirm the change. Check that it is online."}</p>}
+    </Card>
+  );
+}
+
+/** One switch: pumps ignore the tank-level and battery guards and just follow schedule / manual. */
+export function SensorBypassCard({
+  className = "", info, online, now, onUnauthorized,
+}: { className?: string; info: DeviceInfo | null; online: boolean; now: number; onUnauthorized: () => void }) {
+  const auto = info?.automation;
+  const current = auto ? automationInput(auto) : null;
+  const supported = auto?.bypass !== undefined;
+  const { pending, error, send } = useAutomationSender(onUnauthorized);
+  const { busy, timedOut } = pendingState(pending, current, now);
+  const on = busy && pending ? pending.target.bypass : !!auto?.bypass;
+
+  return (
+    <Card className={`flex flex-col ${className}`}>
+      <CardHead
+        title="Sensor bypass"
+        icon={<IconDrop />}
+        right={
+          <Switch
+            checked={on}
+            disabled={!online || !current || !supported || busy}
+            label={on ? "Turn sensor bypass off" : "Turn sensor bypass on"}
+            onChange={(v) => current && send({ ...current, bypass: v })}
+          />
+        }
+      />
+      <div className={`rounded-2xl px-4 py-3 text-sm ${on ? "bg-warn/12 text-warn" : "bg-surface-2"}`}>
+        {!auto ? (info ? "Needs firmware 2.0" : "Waiting for the board")
+          : !supported ? "Flash the latest firmware to use the sensor bypass."
+            : on
+              ? <><b>On</b>: both pumps follow their schedule or switch only. Tank level and battery are <b>not</b> checked, so the drip pump can run dry and the fill pump can overflow.</>
+              : "Off. Pumps stop on low tank, full tank and power saving."}
+      </div>
+      {on && <p className="mt-2 text-xs text-mute">The fill pump still rests after its max run time. Level mode still needs the tank sensor.</p>}
       {busy && <p className="mt-2 text-sm text-mute">Saving…</p>}
       {(error || timedOut) && <p role="alert" className="mt-2 text-sm text-bad">{error ?? "The board did not confirm the change. Check that it is online."}</p>}
     </Card>
@@ -279,7 +320,7 @@ function WaterSettingsForm({
           {(dirty || busy) && (
             <div className="grid grid-cols-2 gap-2">
               <button onClick={() => setD(saved)} disabled={busy} className="h-11 rounded-xl border border-line font-medium hover:bg-surface-2 disabled:opacity-40">Discard</button>
-              <button onClick={() => send({ ...d, ps: saved.ps })} disabled={!online || busy || !!invalid}
+              <button onClick={() => send({ ...d, ps: saved.ps, bypass: saved.bypass })} disabled={!online || busy || !!invalid}
                 className="h-11 rounded-xl bg-brand font-medium text-brand-ink hover:brightness-110 disabled:opacity-40">
                 {busy ? "Saving…" : "Save"}
               </button>

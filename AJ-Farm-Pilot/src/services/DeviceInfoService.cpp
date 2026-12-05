@@ -12,6 +12,7 @@ String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, 
 
   j += "{\"device\":{";
   j += "\"name\":\"" + jsonEscape(DEVICE_NAME) + "\",";
+  j += "\"boardId\":\"" BOARD_ID "\",";
   j += "\"id\":\"" + jsonEscape(mqtt.clientId()) + "\",";
   j += "\"firmware\":\"" FIRMWARE_VERSION "\",";
   j += "\"chip\":\"" + jsonEscape(ESP.getChipModel()) + "\",";

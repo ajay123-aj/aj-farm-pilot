@@ -15,9 +15,13 @@
  *                 Level mode: starts at <= fillStart %, runs until fillStop %.
  *                 Safety: max fillMaxMin minutes per run, then rests fillRestMin minutes.
  *
+ *  Sensor bypass: bypass=1 skips the tank-level and battery guards above, so both pumps simply
+ *                 follow their schedule / manual switch. The fill max-run rest still applies,
+ *                 and level mode still needs the tank sensor.
+ *
  *  Config payload (MQTT <base>/auto/config), ';' separated, any subset:
  *    ps=1;psLimit=30;psResume=35;tankEmpty=150;tankFull=30;tankL=1000;
- *    fillStart=30;fillStop=95;dryRun=10;fillMax=60;fillRest=30
+ *    fillStart=30;fillStop=95;dryRun=10;fillMax=60;fillRest=30;bypass=0
  *  Saved in flash.
  */
 struct AutoSettings {
@@ -32,6 +36,7 @@ struct AutoSettings {
   uint8_t dryRun = AUTO_DRY_RUN;
   uint16_t fillMaxMin = AUTO_FILL_MAX_MIN;
   uint16_t fillRestMin = AUTO_FILL_REST_MIN;
+  bool bypass = false;               // ignore tank-level and battery guards for the pumps
 };
 
 class AutomationService {

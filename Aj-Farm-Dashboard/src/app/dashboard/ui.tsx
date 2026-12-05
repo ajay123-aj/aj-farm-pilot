@@ -260,3 +260,4 @@ export const IconDrop = () => <svg {...ic}><path d="M12 3c-3.5 4.6-6 8-6 11a6 6 
 export const IconPlug = () => <svg {...ic}><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8ZM12 17v4" /></svg>;
 export const IconLeafSave = () => <svg {...ic}><path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14Z" /><path d="M5 19l6-6" /></svg>;
 export const IconBulb = () => <svg {...ic}><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4.9 1 .9 1.6V16h5.2v-.5c0-.6.3-1.2.9-1.6A6 6 0 0 0 12 3Z" /></svg>;
+export const IconChart = () => <svg {...ic}><path d="M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6" /></svg>;
