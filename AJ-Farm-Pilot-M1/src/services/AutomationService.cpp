@@ -33,44 +33,39 @@ void AutomationService::loop() {
   }
 }
 
-long AutomationService::restLeftSec() const {
-  if (!_restUntil) return 0;
-  long left = (long)(_restUntil - millis());
-  return left > 0 ? (left + 999) / 1000 : 0;
-}
-
-void AutomationService::apply(const Channel& c, bool& want, String& block) {
+void AutomationService::apply(Channel& c, bool& want, String& block) {
   block = "";
-  if (c.kind == ChannelKind::Light) return;
+  if (c.kind != ChannelKind::Pump) return;
 
-  int level = _tank.percent();   // -1 = no reading
+  bool useSensor = c.sensor == WaterSensor::Tank;
+  int level = useSensor ? _tank.percent() : -1;   // -1 = no reading / sensor not used
 
-  if (c.kind == ChannelKind::Fill) {
-    if (_restUntil && (long)(millis() - _restUntil) >= 0) _restUntil = 0;
-    // Max run time: stop and rest
-    if (c.on && _s.fillMaxMin && millis() - c.onSince >= _s.fillMaxMin * 60000UL) {
-      _restUntil = millis() + _s.fillRestMin * 60000UL;
-      if (!_restUntil) _restUntil = 1;
-      _fillLevelWant = false;
-      LOG("AUTO", "Fill pump ran %u min - resting %u min", _s.fillMaxMin, _s.fillRestMin);
-    }
-
-    if (c.mode == ChannelMode::Level) {
-      if (level < 0) {
-        _fillLevelWant = false;
-        want = false;
-        block = _psActive && !_s.bypass ? "power-saving" : "no-sensor";
-        return;
-      }
-      if (level <= _s.fillStart) _fillLevelWant = true;
-      if (level >= _s.fillStop) _fillLevelWant = false;
-      want = _fillLevelWant;
-    }
-    if (!_s.bypass && level >= 0 && level >= _s.fillStop) block = "tank-full";
-    else if (_restUntil) block = "rest";
-  } else if (c.kind == ChannelKind::Drip) {
-    if (!_s.bypass && level >= 0 && level < _s.dryRun) block = "tank-empty";
+  if (c.restUntil && (long)(millis() - c.restUntil) >= 0) c.restUntil = 0;
+  // Max run time: stop and rest
+  if (c.on && c.maxRunMin && millis() - c.onSince >= c.maxRunMin * 60000UL) {
+    c.restUntil = millis() + c.restMin * 60000UL;
+    if (!c.restUntil) c.restUntil = 1;
+    c.levelWant = false;
+    LOG("AUTO", "Ch %u ran %u min - resting %u min", c.id, c.maxRunMin, c.restMin);
   }
+
+  if (c.mode == ChannelMode::Level) {
+    if (level < 0) {
+      c.levelWant = false;
+      want = false;
+      block = _psActive && !_s.bypass ? "power-saving" : "no-sensor";
+      return;
+    }
+    if (level <= c.levelStart) c.levelWant = true;
+    if (level >= c.highStop) c.levelWant = false;
+    want = c.levelWant;
+  } else {
+    c.levelWant = false;
+  }
+
+  if (!_s.bypass && level >= 0 && c.highStop < 100 && level >= c.highStop) block = "tank-full";
+  else if (!_s.bypass && level >= 0 && c.lowStop && level < c.lowStop) block = "tank-empty";
+  else if (c.restUntil) block = "rest";
 
   if (_psActive && !_s.bypass) block = "power-saving";   // most important reason wins
 }
@@ -82,7 +77,6 @@ bool AutomationService::configure(const String& payload, String& err) {
   if (!parse(payload, s, err)) return false;
   _s = s;
   _tank.calibrate(_s.tankEmptyCm, _s.tankFullCm, _s.tankLitres);
-  _restUntil = 0;   // saving settings clears a fill-pump rest
   save();
   loop();
   LOG("AUTO", "Configured: %s", serialize(_s).c_str());
@@ -113,23 +107,16 @@ bool AutomationService::parse(const String& payload, AutoSettings& s, String& er
       out = v;
       return true;
     };
-    auto mins = [&](uint16_t& out) {
-      if (v < 0 || v > 1440) { err = k + " must be 0-1440"; return false; }
-      out = v;
-      return true;
-    };
 
     bool ok = true;
     if (k == "ps") s.psEnabled = v != 0;
     else if (k == "psLimit") ok = pct(s.psLimit);
     else if (k == "psResume") ok = pct(s.psResume);
-    else if (k == "fillStart") ok = pct(s.fillStart);
-    else if (k == "fillStop") ok = pct(s.fillStop);
-    else if (k == "dryRun") ok = pct(s.dryRun);
+    else if (k == "fillStart" || k == "fillStop" || k == "dryRun" || k == "fillMax" || k == "fillRest") {
+      // firmware 2.1 settings: per pump now (ChannelService), ignored here
+    }
     else if (k == "tankEmpty") ok = cm(s.tankEmptyCm);
     else if (k == "tankFull") ok = cm(s.tankFullCm);
-    else if (k == "fillMax") ok = mins(s.fillMaxMin);
-    else if (k == "fillRest") ok = mins(s.fillRestMin);
     else if (k == "bypass") s.bypass = v != 0;
     else if (k == "tankL") {
       if (v < 0 || v > 1000000) { err = "tankL out of range"; return false; }
@@ -138,7 +125,6 @@ bool AutomationService::parse(const String& payload, AutoSettings& s, String& er
     if (!ok) return false;
   }
   if (s.psResume < s.psLimit) { err = "psResume must be >= psLimit"; return false; }
-  if (s.fillStart >= s.fillStop) { err = "fillStart must be below fillStop"; return false; }
   if (s.tankFullCm >= s.tankEmptyCm) { err = "tankFull must be smaller than tankEmpty"; return false; }
   return true;
 }
@@ -146,8 +132,6 @@ bool AutomationService::parse(const String& payload, AutoSettings& s, String& er
 String AutomationService::serialize(const AutoSettings& s) const {
   return "ps=" + String(s.psEnabled ? 1 : 0) + ";psLimit=" + String(s.psLimit) + ";psResume=" + String(s.psResume) +
          ";tankEmpty=" + String(s.tankEmptyCm) + ";tankFull=" + String(s.tankFullCm) + ";tankL=" + String(s.tankLitres) +
-         ";fillStart=" + String(s.fillStart) + ";fillStop=" + String(s.fillStop) + ";dryRun=" + String(s.dryRun) +
-         ";fillMax=" + String(s.fillMaxMin) + ";fillRest=" + String(s.fillRestMin) +
          ";bypass=" + String(s.bypass ? 1 : 0);
 }
 
@@ -165,10 +149,6 @@ String AutomationService::toJson() const {
        ",\"limit\":" + String(_s.psLimit) + ",\"resume\":" + String(_s.psResume) + "},";
   j += "\"tank\":{\"emptyCm\":" + String(_s.tankEmptyCm) + ",\"fullCm\":" + String(_s.tankFullCm) +
        ",\"litres\":" + String(_s.tankLitres) + "},";
-  j += "\"fill\":{\"start\":" + String(_s.fillStart) + ",\"stop\":" + String(_s.fillStop) +
-       ",\"maxMin\":" + String(_s.fillMaxMin) + ",\"restMin\":" + String(_s.fillRestMin) +
-       ",\"restLeftSec\":" + String(restLeftSec()) + "},";
-  j += "\"drip\":{\"dryRun\":" + String(_s.dryRun) + "},";
   j += "\"bypass\":" + String(_s.bypass ? "true" : "false");
   j += "}";
   return j;

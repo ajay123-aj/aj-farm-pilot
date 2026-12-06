@@ -4,19 +4,26 @@
 #include "../models/Channel.h"
 
 /*
- * The relay outputs: 1-4 lights, 5 drip pump, 6 tank-fill pump (see Config.h).
+ * The relay outputs (see Config.h): lights and pumps. Each pump can follow the tank water sensor
+ * with its own limits (set from the dashboard, saved on the board).
  *
  *  Manual mode   : output follows ON/OFF commands from the dashboard.
  *  Schedule mode : output is ON while any schedule rule is active (needs internet time).
- *  Level mode    : tank-fill pump only - runs from the tank level (AutomationService).
+ *  Level mode    : pumps with the water sensor - runs from the tank level (AutomationService).
  *
  *  A policy (AutomationService) can force an output OFF with a reason (power saving, tank empty...).
  *  A manual ON is refused while blocked, and a manual pump that gets blocked is switched to OFF.
  *
  *  Config payload (MQTT <base>/ch/<n>/config), ';' separated, any order:
- *    mode=manual|schedule|level
+ *    mode=manual|schedule|level    (level needs sensor=tank)
  *    name=Water pump
  *    rules=<rule>,<rule>,...        (empty = no rules, max CHANNEL_MAX_RULES)
+ *  Pumps only:
+ *    sensor=none|tank               follow the tank water sensor
+ *    low=10                         % - won't run below this (0 = off)          (sensor=tank)
+ *    high=95                        % - stops at or above this (100 = off)      (sensor=tank)
+ *    start=30                       % - level mode starts at or below this      (sensor=tank)
+ *    maxRun=60;rest=30              minutes: max run, then rest (maxRun=0 = no limit)
  *
  *  Rules ('|' separated fields, local time):
  *    d|06:00|06:30|127|2026-12-01|2026-12-31    daily on/off on weekdays (days bitmask),
@@ -31,7 +38,7 @@
 class ChannelService {
 public:
   using ChangeHandler = std::function<void(const Channel&)>;
-  using Policy = std::function<void(const Channel&, bool& want, String& block)>;
+  using Policy = std::function<void(Channel&, bool& want, String& block)>;   // may update runtime fields
 
   void begin();
   void loop();                                          // evaluates schedules once a second

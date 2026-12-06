@@ -3,9 +3,10 @@
  *
  *  GPIO 18          : LED ON when WiFi connected
  *  GPIO 19          : LED ON when MQTT connected
- *  GPIO 23/25/26/27 : relays - lights 1-4 (manual or scheduled from AJ Farm Dashboard)
- *  GPIO 16          : relay - drip pump (manual / schedule, dry-run + power-saving guard)
- *  GPIO 17          : relay - tank-fill pump (manual / schedule / level, overflow + max-run guard)
+ *  GPIO 23/25/26/27 : relays - Light 1-4 (manual or scheduled from AJ Farm Dashboard)
+ *  GPIO 16/17/32/33 : relays - Pump 1-4 (manual / schedule / auto by tank level). Each pump can
+ *                     follow the tank water sensor with its own limits (don't run below X %,
+ *                     stop at Y %), plus max run time and the power-saving guard.
  *  GPIO 34          : battery voltage (12 V through 100k/22k divider)
  *  GPIO 35          : ZMPT101B - mains (light) present or not
  *  GPIO 4 / 36      : JSN-SR04T tank level (Trig / Echo via 1k-2k divider)
@@ -14,7 +15,7 @@
  *    <base>/status          board -> "online"/"offline"                    (retained, last will)
  *    <base>/info            board -> JSON device/WiFi/MQTT/battery/time/channels (retained, every 10 s)
  *    <base>/ch/<n>/set      dashboard -> "ON"/"OFF"/"TOGGLE"   (slot must be in manual mode)
- *    <base>/ch/<n>/config   dashboard -> "mode=schedule;name=Pump;rules=d|06:00|06:30|127||" (see ChannelService.h)
+ *    <base>/ch/<n>/config   dashboard -> "mode=schedule;name=Pump 1;rules=d|06:00|06:30|127||;sensor=tank;low=10" (see ChannelService.h)
  *    <base>/ch/<n>/state    board -> "ON"/"OFF"                            (retained)
  *    <base>/wifi/scan       dashboard -> anything: scan for WiFi networks
  *    <base>/wifi/networks   board -> scan result JSON
@@ -55,7 +56,7 @@ ChannelService channels;
 unsigned long lastInfoPublish = 0;
 unsigned long lastStatusPublish = 0;
 bool infoDue = false;             // something changed: send a details report soon (INFO_MIN_GAP_MS)
-uint8_t stateDue = 0;             // bit n-1 set: ch/<n>/state could not be sent yet, retry
+uint16_t stateDue = 0;            // bit n-1 set: ch/<n>/state could not be sent yet, retry
 unsigned long lastStateRetry = 0;
 unsigned long restartAt = 0;
 bool lastGrid = false, lastCharging = false, lastPs = false;   // millis() when a dashboard-requested reboot is due (0 = none)
@@ -64,7 +65,7 @@ bool lastGrid = false, lastCharging = false, lastPs = false;   // millis() when 
 // as "due" and sent again from loop(), so the dashboard never keeps a wrong ON/OFF.
 void publishChannelState(const Channel& c) {
   String topic = String(MQTT_TOPIC_CH_PREFIX) + c.id + "/state";
-  uint8_t bit = 1 << (c.id - 1);
+  uint16_t bit = 1 << (c.id - 1);
   if (mqtt.publish(topic.c_str(), c.on ? "ON" : "OFF", true)) stateDue &= ~bit;
   else stateDue |= bit;
 }
@@ -147,6 +148,7 @@ void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
   LOG("MAIN", "%s v%s starting... board ID '%s'", DEVICE_NAME, FIRMWARE_VERSION, BOARD_ID);
+  LOG("MAIN", "Outputs: %s", RELAY_ATTACHED ? "RELAY boards (pin LOW = ON)" : "LED test, no relays (pin HIGH = ON) - set RELAY_ATTACHED true for relays");
 
   TimeService::setZone();  // before channels.begin(): saved date/time rules need the time zone
 
@@ -156,7 +158,7 @@ void setup() {
   grid.begin();
   tank.begin();
   automation.begin();
-  channels.setPolicy([](const Channel& c, bool& want, String& block) { automation.apply(c, want, block); });
+  channels.setPolicy([](Channel& c, bool& want, String& block) { automation.apply(c, want, block); });
   channels.begin();
 
   wifi.begin();

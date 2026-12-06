@@ -3,9 +3,10 @@
 #include <time.h>
 #include "../config/Config.h"
 
-// Level: tank-fill pump only - runs from the tank level (start at fill-start %, stop at fill-stop %)
+// Level: pumps with the water sensor only - on at <= levelStart %, off at >= highStop %
 enum class ChannelMode : uint8_t { Manual, Schedule, Level };
-enum class ChannelKind : uint8_t { Light, Drip, Fill };
+enum class ChannelKind : uint8_t { Light, Pump };          // fixed per output, CHANNEL_KINDS
+enum class WaterSensor : uint8_t { None, Tank };           // sensor a pump follows (Tank = JSN-SR04T)
 enum class RuleType : uint8_t { Daily, Once, Cycle };
 
 /*
@@ -44,4 +45,16 @@ struct Channel {
   bool manualOn = false;    // state to use in manual mode (saved)
   ScheduleRule rules[CHANNEL_MAX_RULES];
   uint8_t ruleCount = 0;
+
+  // ---- Pump settings (saved; set per pump on the dashboard) ----
+  WaterSensor sensor = WaterSensor::None;
+  uint8_t lowStop = AUTO_DRY_RUN;       // % - with the sensor: won't run below this (0 = off, dry-run guard)
+  uint8_t highStop = 100;               // % - with the sensor: stops at or above this (100 = off, overflow guard)
+  uint8_t levelStart = AUTO_FILL_START; // % - level mode: starts at or below this
+  uint16_t maxRunMin = 0;               // max minutes per run, then rests restMin (0 = no limit)
+  uint16_t restMin = AUTO_FILL_REST_MIN;
+
+  // ---- Runtime (not saved) ----
+  bool levelWant = false;               // level-mode hysteresis
+  unsigned long restUntil = 0;          // millis() when it may run again after max run (0 = no rest)
 };

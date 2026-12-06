@@ -1,7 +1,7 @@
 #pragma once
 
 // ================== Device ==================
-#define FIRMWARE_VERSION       "2.1.1"
+#define FIRMWARE_VERSION       "2.2.0"
 #define DEVICE_NAME            "AJ Farm Pilot"
 
 // ================== Board ID ==================
@@ -12,16 +12,13 @@
 
 // ================== WiFi ==================
 // Must be the SAME router as the MQTT broker (192.168.29.x), and 2.4 GHz (ESP32 has no 5 GHz)
-// Add as many networks as you want: { "SSID", "PASSWORD" }.
+// Add as many networks as you want: { "SSID", "PASSWORD" }, separated by commas, all on ONE line.
 // The board scans, then connects to the strongest one in range. If it fails, it tries the
 // next one. If none are in range it stays disconnected and rescans every WIFI_RETRY_INTERVAL_MS.
 // More networks can be added from the dashboard (header WiFi button); those are saved in flash
 // and tried together with these.
-#define WIFI_NETWORKS { \
-  { "Aj-AHM-Home-2ghz","Aj@26052000" },  /* WiFi 3 */ \
-  { "Galaxy S25 1C4B", "Aj@26052000" },  /* WiFi 1 */ \
-  { "JioFiber-RRXyL_5G","aighai6OuHoo3aht" },  /* WiFi 2 */ \
-}
+// One line on purpose: no "\" line continuations that an editor or copy-paste can break.
+#define WIFI_NETWORKS { { "Aj-AHM-Home-2ghz", "Aj@26052000" }, { "Galaxy S25 1C4B", "Aj@26052000" }, { "JioFiber-RRXyL_5G", "aighai6OuHoo3aht" } }
 #define WIFI_RETRY_INTERVAL_MS   5000UL    // rescan every 5 s while no network is connected
 #define WIFI_CONNECT_TIMEOUT_MS  10000UL   // give each network 10 s before trying the next one
 // ---- Long range ----
@@ -41,7 +38,7 @@
 #define MQTT_PASSWORD          ""
 #define MQTT_CLIENT_PREFIX     "aj-farm-" BOARD_ID "-"   // + chip MAC, unique per board
 #define MQTT_RETRY_INTERVAL_MS 5000UL
-#define MQTT_BUFFER_SIZE       8192      // info JSON with 6 channels x 6 rules is up to ~6 KB
+#define MQTT_BUFFER_SIZE       12288     // info JSON with 8 channels x 6 rules is up to ~8 KB
 
 // Topics: "aj-farm/<BOARD_ID>/..." - the dashboard builds the same ones from the board ID
 #define MQTT_TOPIC_BASE        "aj-farm/" BOARD_ID
@@ -63,17 +60,24 @@
                                                                 // (the small ch/<n>/state message is still sent at once)
 
 // ================== Relay outputs (channels) ==================
-//  1-4 : 230 V lights      (relay module A, 4 ch)
-//  5   : drip pump         (relay module B CH1 -> 40 A automotive relay -> Agriansh 12 V pump)
-//  6   : tank-fill pump    (relay module B CH2 -> 230 V contactor -> well motor)
-#define CHANNEL_COUNT          6
-#define CHANNEL_PINS           { 23, 25, 26, 27, 16, 17 }
-#define CHANNEL_DRIP_ID        5
-#define CHANNEL_FILL_ID        6
+//  1-4 : 230 V lights      (relay module A, 4 ch)        "Light 1".."Light 4"
+//  5-8 : water pumps       (relay module B, 4 ch)        "Pump 1".."Pump 4"
+// Each pump can use the tank water sensor, with its own settings (dashboard: pump settings ->
+// Water sensor): don't run below X %, stop at Y %, "auto by level" start %, max run time.
+#define CHANNEL_COUNT          8
+#define CHANNEL_PINS           { 23, 25, 26, 27, 16, 17, 32, 33 }
+#define CHANNEL_KINDS          "LLLLPPPP"       // one letter per output: L = light, P = pump
+// Factory water-sensor setup (same as firmware 2.1; change it per pump on the dashboard):
+#define SENSOR_DRIP_ID         5    // Pump 1 uses the tank sensor: won't run below AUTO_DRY_RUN %
+#define SENSOR_FILL_ID         6    // Pump 2 uses the tank sensor to fill it: stops at AUTO_FILL_STOP %,
+                                    // max run AUTO_FILL_MAX_MIN, auto-by-level start AUTO_FILL_START %
 #define CHANNEL_MAX_RULES      6                // schedule rules per channel (daily, one-time, repeat)
-// Electrobot relay boards switch ON when the input is LOW. Set to false only while testing
-// with plain LEDs on the pins (LED on = HIGH).
-#define RELAY_ACTIVE_LOW       false    // <-- set to true when the Electrobot relay boards are connected
+// ---- Relay or LED on the output pins? (change before uploading) ----
+//   true  = relay boards connected (Electrobot): pin LOW = relay ON
+//   false = testing with plain LEDs on the pins:  pin HIGH = LED ON
+// If the dashboard says ON but the relay is OFF (or the other way round), this is set wrong.
+#define RELAY_ATTACHED         false
+#define RELAY_ACTIVE_LOW       RELAY_ATTACHED   // used by the code, follows RELAY_ATTACHED
 
 // ================== Time (needed for schedules) ==================
 #define TIME_ZONE              "IST-5:30"       // POSIX TZ; India = UTC+5:30
@@ -114,6 +118,7 @@
 #define TANK_MAX_CM            600
 
 // ================== Automation defaults (all changeable from the dashboard) ==================
+// The fill / dry-run / max-run values are the defaults for each pump's own water-sensor settings.
 #define AUTO_PS_ENABLED        false    // power saving off until switched on
 #define AUTO_PS_LIMIT          30       // % - pumps blocked at or below this
 #define AUTO_PS_RESUME         35       // % - pumps allowed again at or above this (or when charging)
@@ -122,8 +127,8 @@
 #define AUTO_TANK_LITRES       1000     // 0 = don't show litres
 #define AUTO_FILL_START        30       // % - level mode starts the fill pump at or below this
 #define AUTO_FILL_STOP         95       // % - fill pump always stops at or above this (overflow guard)
-#define AUTO_DRY_RUN           10       // % - drip pump blocked below this (dry-run guard)
-#define AUTO_FILL_MAX_MIN      60       // fill pump safety: max minutes per run, then 30 min rest
+#define AUTO_DRY_RUN           10       // % - drip pumps blocked below this (dry-run guard)
+#define AUTO_FILL_MAX_MIN      60       // fill pumps safety: max minutes per run, then 30 min rest
 #define AUTO_FILL_REST_MIN     30
 
 // ================== Serial ==================

@@ -7,14 +7,34 @@
 static const uint8_t PINS[CHANNEL_COUNT] = CHANNEL_PINS;
 static const char* PREF_NS = "ajf-ch";
 
+static const char DEFAULT_KINDS[] = CHANNEL_KINDS;   // one letter per output, see Config.h
+
+// Factory default kind of an output (before it is changed from the dashboard)
 static ChannelKind kindOf(uint8_t id) {
-  if (id == CHANNEL_DRIP_ID) return ChannelKind::Drip;
-  if (id == CHANNEL_FILL_ID) return ChannelKind::Fill;
-  return ChannelKind::Light;
+  char k = id >= 1 && id <= sizeof(DEFAULT_KINDS) - 1 ? DEFAULT_KINDS[id - 1] : 'L';
+  return k == 'P' ? ChannelKind::Pump : ChannelKind::Light;
 }
 
 static const char* kindName(ChannelKind k) {
-  return k == ChannelKind::Drip ? "drip" : k == ChannelKind::Fill ? "fill" : "light";
+  return k == ChannelKind::Pump ? "pump" : "light";
+}
+
+static const char* sensorName(WaterSensor s) {
+  return s == WaterSensor::Tank ? "tank" : "none";
+}
+
+// Factory water-sensor setup, same behaviour as firmware 2.1 (Config.h SENSOR_DRIP_ID / SENSOR_FILL_ID)
+static void factoryPump(Channel& c) {
+  if (c.id == SENSOR_DRIP_ID) {
+    c.sensor = WaterSensor::Tank;
+    c.lowStop = AUTO_DRY_RUN;
+    c.highStop = 100;
+  } else if (c.id == SENSOR_FILL_ID) {
+    c.sensor = WaterSensor::Tank;
+    c.lowStop = 0;
+    c.highStop = AUTO_FILL_STOP;
+    c.maxRunMin = AUTO_FILL_MAX_MIN;
+  }
 }
 
 static const char* modeName(ChannelMode m) {
@@ -25,10 +45,18 @@ static inline uint8_t level(bool on) {
   return (on ^ RELAY_ACTIVE_LOW) ? HIGH : LOW;
 }
 
+// Lights and pumps are numbered separately: "Light 1".."Light 4", "Pump 1".."Pump 4"
+// (by factory kind; a renamed output keeps its own name)
 String ChannelService::defaultName(uint8_t id) {
-  if (id == CHANNEL_DRIP_ID) return "Drip pump";
-  if (id == CHANNEL_FILL_ID) return "Tank fill pump";
-  return "Light " + String(id);
+  bool light = kindOf(id) == ChannelKind::Light;
+  uint8_t n = 0;
+  for (uint8_t i = 1; i <= id; i++) if ((kindOf(i) == ChannelKind::Light) == light) n++;
+  return String(light ? "Light " : "Pump ") + n;
+}
+
+// Default names of firmware 2.0-2.2.0, replaced by the new defaults when loaded
+static bool oldDefaultName(const String& name, uint8_t id) {
+  return name == "Drip pump" || name == "Tank fill pump" || (id > 4 && name == "Pump " + String(id));
 }
 
 static String hhmm(uint16_t m) {
@@ -83,14 +111,15 @@ void ChannelService::begin() {
     c.pin = PINS[i];
     c.kind = kindOf(c.id);
     c.name = defaultName(c.id);
+    if (c.kind == ChannelKind::Pump) factoryPump(c);
     digitalWrite(c.pin, level(false));   // set the OFF level first so the relay does not click at boot
     pinMode(c.pin, OUTPUT);
     load(c);
-    if (c.mode == ChannelMode::Level && c.kind != ChannelKind::Fill) c.mode = ChannelMode::Manual;
+    if (c.mode == ChannelMode::Level && c.sensor != WaterSensor::Tank) c.mode = ChannelMode::Manual;
     // Pumps never restart by themselves after a reboot in manual mode
     if (c.kind != ChannelKind::Light && c.mode == ChannelMode::Manual) c.manualOn = false;
-    LOG("CH", "Ch %u (GPIO %u) '%s' %s mode=%s rules=%u", c.id, c.pin, c.name.c_str(),
-        kindName(c.kind), modeName(c.mode), c.ruleCount);
+    LOG("CH", "Ch %u (GPIO %u) '%s' %s mode=%s rules=%u sensor=%s", c.id, c.pin, c.name.c_str(),
+        kindName(c.kind), modeName(c.mode), c.ruleCount, sensorName(c.sensor));
   }
 }
 
@@ -216,13 +245,18 @@ bool ChannelService::configure(uint8_t id, const String& payload, String& err) {
 
   Channel next = *c;   // apply to a copy, commit only if everything parses
   if (!parseConfig(payload, next, err)) return false;
-  if (next.mode == ChannelMode::Level && next.kind != ChannelKind::Fill) { err = "level mode is only for the tank-fill pump"; return false; }
+  if (next.mode == ChannelMode::Level && next.sensor != WaterSensor::Tank) { err = "level mode needs sensor=tank"; return false; }
+  if (next.sensor == WaterSensor::Tank && next.lowStop >= next.highStop) { err = "low must be below high"; return false; }
+  if (next.mode == ChannelMode::Level && next.levelStart >= next.highStop) { err = "start must be below high"; return false; }
+  if (next.maxRunMin != c->maxRunMin || next.restMin != c->restMin) next.restUntil = 0;   // new limits: end a rest
 
   bool toManual = next.mode == ChannelMode::Manual && c->mode != ChannelMode::Manual;
   *c = next;
   if (toManual) c->manualOn = c->on;   // switching to manual keeps the output as it is right now
   save(*c);
-  LOG("CH", "Ch %u configured: mode=%s name='%s' rules=%u", c->id, modeName(c->mode), c->name.c_str(), c->ruleCount);
+  LOG("CH", "Ch %u configured: mode=%s name='%s' rules=%u sensor=%s low=%u high=%u start=%u maxRun=%u rest=%u",
+      c->id, modeName(c->mode), c->name.c_str(), c->ruleCount, sensorName(c->sensor),
+      c->lowStop, c->highStop, c->levelStart, c->maxRunMin, c->restMin);
 
   _lastEval = 0;          // re-evaluate schedule right away
   if (_onChange) _onChange(*c);
@@ -248,7 +282,38 @@ bool ChannelService::parseConfig(const String& payload, Channel& c, String& err)
     key.trim();
     val.trim();
 
-    if (key == "mode") {
+    // Pump settings
+    auto num = [&](long lo, long hi, long& out) {
+      out = val.toInt();
+      if (!val.length() || out < lo || out > hi) { err = key + " must be " + String(lo) + "-" + String(hi); return false; }
+      return true;
+    };
+    long n;
+    bool pumpKey = key == "sensor" || key == "low" || key == "high" || key == "start" || key == "maxRun" || key == "rest";
+    if (pumpKey && c.kind != ChannelKind::Pump) { err = key + " is only for pumps"; return false; }
+
+    if (key == "kind") {
+      // written by firmware 2.2.0 - outputs have fixed kinds now, ignore
+    } else if (key == "sensor") {
+      if (val == "none") c.sensor = WaterSensor::None;
+      else if (val == "tank") c.sensor = WaterSensor::Tank;
+      else { err = "sensor must be none or tank"; return false; }
+    } else if (key == "low") {
+      if (!num(0, 99, n)) return false;
+      c.lowStop = n;
+    } else if (key == "high") {
+      if (!num(1, 100, n)) return false;
+      c.highStop = n;
+    } else if (key == "start") {
+      if (!num(0, 99, n)) return false;
+      c.levelStart = n;
+    } else if (key == "maxRun") {
+      if (!num(0, 1440, n)) return false;
+      c.maxRunMin = n;
+    } else if (key == "rest") {
+      if (!num(0, 1440, n)) return false;
+      c.restMin = n;
+    } else if (key == "mode") {
       if (val == "manual") c.mode = ChannelMode::Manual;
       else if (val == "schedule") c.mode = ChannelMode::Schedule;
       else if (val == "level") c.mode = ChannelMode::Level;
@@ -364,6 +429,10 @@ String ChannelService::ruleToWire(const ScheduleRule& r) const {
 String ChannelService::serialize(const Channel& c) const {
   String s = "mode=";
   s += modeName(c.mode);
+  if (c.kind == ChannelKind::Pump) {
+    s += ";sensor=" + String(sensorName(c.sensor)) + ";low=" + String(c.lowStop) + ";high=" + String(c.highStop) +
+         ";start=" + String(c.levelStart) + ";maxRun=" + String(c.maxRunMin) + ";rest=" + String(c.restMin);
+  }
   s += ";name=" + c.name + ";rules=";
   for (uint8_t i = 0; i < c.ruleCount; i++) {
     if (i) s += ",";
@@ -391,6 +460,7 @@ void ChannelService::load(Channel& c) {
   Channel tmp = c;
   String err;
   if (parseConfig(cfg, tmp, err)) {
+    if (oldDefaultName(tmp.name, tmp.id)) tmp.name = defaultName(tmp.id);
     c = tmp;
   } else {
     LOG("CH", "Slot %u: saved settings unreadable (%s), using defaults", c.id, err.c_str());
@@ -413,6 +483,15 @@ String ChannelService::toJson() const {
     j += ",\"want\":" + String(c.want ? "true" : "false");
     j += ",\"block\":\"" + c.block + "\"";
     if (c.on) j += ",\"onSec\":" + String((millis() - c.onSince) / 1000);
+    if (c.kind == ChannelKind::Pump) {
+      j += ",\"sensor\":\"" + String(sensorName(c.sensor)) + "\",\"low\":" + String(c.lowStop) +
+           ",\"high\":" + String(c.highStop) + ",\"start\":" + String(c.levelStart) +
+           ",\"maxRun\":" + String(c.maxRunMin) + ",\"rest\":" + String(c.restMin);
+      if (c.restUntil) {
+        long left = (long)(c.restUntil - millis());
+        if (left > 0) j += ",\"restSec\":" + String((left + 999) / 1000);
+      }
+    }
     j += ",\"rules\":[";
     for (uint8_t k = 0; k < c.ruleCount; k++) {
       const ScheduleRule& r = c.rules[k];
