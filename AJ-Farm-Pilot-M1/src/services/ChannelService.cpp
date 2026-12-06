@@ -38,7 +38,8 @@ static void factoryPump(Channel& c) {
 }
 
 static const char* modeName(ChannelMode m) {
-  return m == ChannelMode::Manual ? "manual" : m == ChannelMode::Schedule ? "schedule" : "level";
+  return m == ChannelMode::Manual ? "manual" : m == ChannelMode::Schedule ? "schedule"
+       : m == ChannelMode::Level ? "level" : "moisture";
 }
 
 static inline uint8_t level(bool on) {
@@ -116,6 +117,7 @@ void ChannelService::begin() {
     pinMode(c.pin, OUTPUT);
     load(c);
     if (c.mode == ChannelMode::Level && c.sensor != WaterSensor::Tank) c.mode = ChannelMode::Manual;
+    if (c.mode == ChannelMode::Moisture && !c.soil) c.mode = ChannelMode::Manual;
     // Pumps never restart by themselves after a reboot in manual mode
     if (c.kind != ChannelKind::Light && c.mode == ChannelMode::Manual) c.manualOn = false;
     LOG("CH", "Ch %u (GPIO %u) '%s' %s mode=%s rules=%u sensor=%s", c.id, c.pin, c.name.c_str(),
@@ -248,15 +250,17 @@ bool ChannelService::configure(uint8_t id, const String& payload, String& err) {
   if (next.mode == ChannelMode::Level && next.sensor != WaterSensor::Tank) { err = "level mode needs sensor=tank"; return false; }
   if (next.sensor == WaterSensor::Tank && next.lowStop >= next.highStop) { err = "low must be below high"; return false; }
   if (next.mode == ChannelMode::Level && next.levelStart >= next.highStop) { err = "start must be below high"; return false; }
+  if (next.mode == ChannelMode::Moisture && !next.soil) { err = "moisture mode needs soil=1"; return false; }
+  if (next.soil && next.soilDry >= next.soilWet) { err = "dry must be below wet"; return false; }
   if (next.maxRunMin != c->maxRunMin || next.restMin != c->restMin) next.restUntil = 0;   // new limits: end a rest
 
   bool toManual = next.mode == ChannelMode::Manual && c->mode != ChannelMode::Manual;
   *c = next;
   if (toManual) c->manualOn = c->on;   // switching to manual keeps the output as it is right now
   save(*c);
-  LOG("CH", "Ch %u configured: mode=%s name='%s' rules=%u sensor=%s low=%u high=%u start=%u maxRun=%u rest=%u",
+  LOG("CH", "Ch %u configured: mode=%s name='%s' rules=%u sensor=%s low=%u high=%u start=%u maxRun=%u rest=%u soil=%u dry=%u wet=%u",
       c->id, modeName(c->mode), c->name.c_str(), c->ruleCount, sensorName(c->sensor),
-      c->lowStop, c->highStop, c->levelStart, c->maxRunMin, c->restMin);
+      c->lowStop, c->highStop, c->levelStart, c->maxRunMin, c->restMin, c->soil, c->soilDry, c->soilWet);
 
   _lastEval = 0;          // re-evaluate schedule right away
   if (_onChange) _onChange(*c);
@@ -289,7 +293,8 @@ bool ChannelService::parseConfig(const String& payload, Channel& c, String& err)
       return true;
     };
     long n;
-    bool pumpKey = key == "sensor" || key == "low" || key == "high" || key == "start" || key == "maxRun" || key == "rest";
+    bool pumpKey = key == "sensor" || key == "low" || key == "high" || key == "start" || key == "maxRun" || key == "rest" ||
+                   key == "soil" || key == "dry" || key == "wet";
     if (pumpKey && c.kind != ChannelKind::Pump) { err = key + " is only for pumps"; return false; }
 
     if (key == "kind") {
@@ -313,11 +318,21 @@ bool ChannelService::parseConfig(const String& payload, Channel& c, String& err)
     } else if (key == "rest") {
       if (!num(0, 1440, n)) return false;
       c.restMin = n;
+    } else if (key == "soil") {
+      if (val != "0" && val != "1") { err = "soil must be 0 or 1"; return false; }
+      c.soil = val == "1";
+    } else if (key == "dry") {
+      if (!num(0, 99, n)) return false;
+      c.soilDry = n;
+    } else if (key == "wet") {
+      if (!num(1, 100, n)) return false;
+      c.soilWet = n;
     } else if (key == "mode") {
       if (val == "manual") c.mode = ChannelMode::Manual;
       else if (val == "schedule") c.mode = ChannelMode::Schedule;
       else if (val == "level") c.mode = ChannelMode::Level;
-      else { err = "mode must be manual, schedule or level"; return false; }
+      else if (val == "moisture") c.mode = ChannelMode::Moisture;
+      else { err = "mode must be manual, schedule, level or moisture"; return false; }
     } else if (key == "name") {
       if (val.length() > 24) val = val.substring(0, 24);
       c.name = val.length() ? val : defaultName(c.id);
@@ -431,7 +446,8 @@ String ChannelService::serialize(const Channel& c) const {
   s += modeName(c.mode);
   if (c.kind == ChannelKind::Pump) {
     s += ";sensor=" + String(sensorName(c.sensor)) + ";low=" + String(c.lowStop) + ";high=" + String(c.highStop) +
-         ";start=" + String(c.levelStart) + ";maxRun=" + String(c.maxRunMin) + ";rest=" + String(c.restMin);
+         ";start=" + String(c.levelStart) + ";maxRun=" + String(c.maxRunMin) + ";rest=" + String(c.restMin) +
+         ";soil=" + String(c.soil ? 1 : 0) + ";dry=" + String(c.soilDry) + ";wet=" + String(c.soilWet);
   }
   s += ";name=" + c.name + ";rules=";
   for (uint8_t i = 0; i < c.ruleCount; i++) {
@@ -486,7 +502,9 @@ String ChannelService::toJson() const {
     if (c.kind == ChannelKind::Pump) {
       j += ",\"sensor\":\"" + String(sensorName(c.sensor)) + "\",\"low\":" + String(c.lowStop) +
            ",\"high\":" + String(c.highStop) + ",\"start\":" + String(c.levelStart) +
-           ",\"maxRun\":" + String(c.maxRunMin) + ",\"rest\":" + String(c.restMin);
+           ",\"maxRun\":" + String(c.maxRunMin) + ",\"rest\":" + String(c.restMin) +
+           ",\"soil\":" + String(c.soil ? "true" : "false") + ",\"dry\":" + String(c.soilDry) +
+           ",\"wet\":" + String(c.soilWet);
       if (c.restUntil) {
         long left = (long)(c.restUntil - millis());
         if (left > 0) j += ",\"restSec\":" + String((left + 999) / 1000);

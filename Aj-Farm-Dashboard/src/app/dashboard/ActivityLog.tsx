@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ActivityCategory, ActivityItem, ActivityLevel, ActivityPage } from "@/lib/types";
 import { Card, Dot, Empty, type Tone } from "./ui";
+import { fmtHM } from "@/lib/time-format";
+import { useHour12 } from "../clock";
 
 export const CATEGORY_LABEL: Record<ActivityCategory, string> = {
   output: "Lights & pumps",
@@ -15,7 +17,23 @@ export const CATEGORY_LABEL: Record<ActivityCategory, string> = {
   auth: "Sign-in",
 };
 
-const levelTone: Record<ActivityLevel, Tone> = { ok: "ok", warn: "warn", bad: "bad", info: "idle" };
+export const levelTone: Record<ActivityLevel, Tone> = { ok: "ok", warn: "warn", bad: "bad", info: "idle" };
+
+/** Filters shared by the History list and the All activity table. */
+export type ActivityFilters = { category: string; source: string; day: string; board: string; q: string };
+export const NO_FILTERS: ActivityFilters = { category: "", source: "", day: "", board: "", q: "" };
+
+/** Adds the filters to an activity URL's query string. */
+export function filterParams(f: ActivityFilters, p = new URLSearchParams()): URLSearchParams {
+  if (f.category) p.set("category", f.category);
+  if (f.source) p.set("source", f.source);
+  if (f.day) p.set("day", f.day);
+  if (f.q) p.set("q", f.q);
+  if (f.board) p.set("board", f.board);
+  return p;
+}
+
+const isFiltered = (f: ActivityFilters) => !!(f.category || f.source || f.day || f.q || f.board);
 const REFRESH_MS = 20_000;
 
 /**
@@ -31,12 +49,7 @@ export function ActivityLog({
   categories?: ActivityCategory[];
   onUnauthorized: () => void;
 }) {
-  const [category, setCategory] = useState("");
-  const [source, setSource] = useState("");
-  const [day, setDay] = useState("");
-  const [board, setBoard] = useState("");
-  const [qInput, setQInput] = useState("");
-  const [q, setQ] = useState("");
+  const [f, setF] = useState<ActivityFilters>(NO_FILTERS);
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "more">("loading");
@@ -45,16 +58,11 @@ export function ActivityLog({
   useEffect(() => { unauthorized.current = onUnauthorized; });
 
   const query = useCallback((before?: number) => {
-    const p = new URLSearchParams();
-    if (category) p.set("category", category);
-    if (source) p.set("source", source);
-    if (day) p.set("day", day);
-    if (q) p.set("q", q);
-    if (board) p.set("board", board);
+    const p = filterParams(f);
     if (before) p.set("before", String(before));
     const s = p.toString();
     return s ? `${url}?${s}` : url;
-  }, [url, category, source, day, q, board]);
+  }, [url, f]);
 
   const fetchPage = useCallback(async (before?: number): Promise<ActivityPage | null> => {
     const res = await fetch(query(before), { cache: "no-store" });
@@ -63,12 +71,6 @@ export function ActivityLog({
     if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
     return { items: body.items ?? [], next: body.next ?? null };
   }, [query]);
-
-  // Search box: wait until typing stops
-  useEffect(() => {
-    const t = setTimeout(() => setQ(qInput.trim()), 400);
-    return () => clearTimeout(t);
-  }, [qInput]);
 
   // First page whenever a filter changes, then new lines every 20 s
   useEffect(() => {
@@ -119,50 +121,13 @@ export function ActivityLog({
     }
   }
 
-  const filtered = !!(category || source || day || q || board);
+  const filtered = isFiltered(f);
   const boardName = (id: string | null) => (id ? boards?.find((b) => b.boardId === id)?.name ?? id : null);
   const groups = groupByDay(items);
-  const sel = "h-9 rounded-lg border border-line bg-surface px-2.5 text-sm";
 
   return (
     <div className="space-y-4">
-      {/* Filters: one row above the list */}
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          type="search"
-          value={qInput}
-          onChange={(e) => setQInput(e.target.value)}
-          placeholder="Search activity…"
-          aria-label="Search activity"
-          className={`${sel} min-w-0 flex-1 basis-48 px-3`}
-        />
-        {boards && (
-          <select value={board} onChange={(e) => setBoard(e.target.value)} aria-label="Board" className={sel}>
-            <option value="">All boards</option>
-            {boards.map((b) => <option key={b.boardId} value={b.boardId}>{b.name}</option>)}
-          </select>
-        )}
-        <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Type" className={sel}>
-          <option value="">All types</option>
-          {(categories ?? (Object.keys(CATEGORY_LABEL) as ActivityCategory[])).map((c) => (
-            <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>
-          ))}
-        </select>
-        <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Done by" className={sel}>
-          <option value="">Board &amp; people</option>
-          <option value="board">Board only</option>
-          <option value="user">People only</option>
-        </select>
-        <input type="date" value={day} onChange={(e) => setDay(e.target.value)} aria-label="Day" className={sel} />
-        {filtered && (
-          <button
-            onClick={() => { setCategory(""); setSource(""); setDay(""); setBoard(""); setQInput(""); setQ(""); }}
-            className="h-9 rounded-lg px-3 text-sm font-medium text-mute hover:bg-surface-2"
-          >
-            Clear
-          </button>
-        )}
-      </div>
+      <ActivityFilterBar value={f} onChange={setF} boards={boards} categories={categories} />
 
       {error && <p role="alert" className="rounded-2xl border border-bad/30 bg-bad/10 px-4 py-3 text-sm">{error}</p>}
 
@@ -183,14 +148,14 @@ export function ActivityLog({
                 <ul className="divide-y divide-line">
                   {list.map((i) => (
                     <li key={i.id} className="flex gap-3 px-5 py-3 sm:px-6">
-                      <span className="w-11 shrink-0 pt-0.5 font-mono text-xs tabular-nums text-mute">{i.at.slice(11, 16)}</span>
+                      <TimeCell at={i.at} />
                       <span className="pt-1.5"><Dot tone={levelTone[i.level]} /></span>
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm">{i.message}</span>
                         <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-mute">
                           <span>{CATEGORY_LABEL[i.category] ?? i.category}</span>
                           <span aria-hidden>·</span>
-                          <span>{i.source === "user" ? <>by <b className="font-medium text-ink">{i.username ?? "someone"}</b></> : i.source === "board" ? "by the board" : "system"}</span>
+                          <span>{byLabel(i)}</span>
                           {boards && i.boardId && (<><span aria-hidden>·</span><span>{boardName(i.boardId)}</span></>)}
                         </span>
                       </span>
@@ -216,6 +181,79 @@ export function ActivityLog({
       )}
     </div>
   );
+}
+
+/** Search, board, type, done-by and day filters in one row. The search waits until typing stops. */
+export function ActivityFilterBar({ value: f, onChange, boards, categories }: {
+  value: ActivityFilters;
+  onChange: (f: ActivityFilters) => void;
+  boards?: { boardId: string; name: string }[];
+  categories?: ActivityCategory[];
+}) {
+  const [qInput, setQInput] = useState(f.q);
+  const latest = useRef({ f, onChange });
+  useEffect(() => { latest.current = { f, onChange }; });
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const { f: cur, onChange: set } = latest.current;
+      if (qInput.trim() !== cur.q) set({ ...cur, q: qInput.trim() });
+    }, 400);
+    return () => clearTimeout(t);
+  }, [qInput]);
+
+  const set = (k: keyof ActivityFilters) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => onChange({ ...f, [k]: e.target.value });
+  const sel = "h-9 rounded-lg border border-line bg-surface px-2.5 text-sm";
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <input
+        type="search"
+        value={qInput}
+        onChange={(e) => setQInput(e.target.value)}
+        placeholder="Search activity…"
+        aria-label="Search activity"
+        className={`${sel} min-w-0 flex-1 basis-48 px-3`}
+      />
+      {boards && (
+        <select value={f.board} onChange={set("board")} aria-label="Board" className={sel}>
+          <option value="">All boards</option>
+          {boards.map((b) => <option key={b.boardId} value={b.boardId}>{b.name}</option>)}
+        </select>
+      )}
+      <select value={f.category} onChange={set("category")} aria-label="Type" className={sel}>
+        <option value="">All types</option>
+        {(categories ?? (Object.keys(CATEGORY_LABEL) as ActivityCategory[])).map((c) => (
+          <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>
+        ))}
+      </select>
+      <select value={f.source} onChange={set("source")} aria-label="Done by" className={sel}>
+        <option value="">Board &amp; people</option>
+        <option value="board">Board only</option>
+        <option value="user">People only</option>
+      </select>
+      <input type="date" value={f.day} onChange={set("day")} aria-label="Day" className={sel} />
+      {(isFiltered(f) || qInput) && (
+        <button
+          onClick={() => { setQInput(""); onChange(NO_FILTERS); }}
+          className="h-9 rounded-lg px-3 text-sm font-medium text-mute hover:bg-surface-2"
+        >
+          Clear
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** "by the board" / "by ajay" / "system" */
+/** Time of day in the list's left column ("14:05" / "2:05 PM"). */
+function TimeCell({ at }: { at: string }) {
+  const h12 = useHour12();
+  return <span className={`${h12 ? "w-16" : "w-11"} shrink-0 pt-0.5 font-mono text-xs tabular-nums text-mute`}>{fmtHM(at.slice(11, 16), h12)}</span>;
+}
+
+export function byLabel(i: ActivityItem) {
+  return i.source === "user" ? <>by <b className="font-medium text-ink">{i.username ?? "someone"}</b></> : i.source === "board" ? "by the board" : "system";
 }
 
 function groupByDay(items: ActivityItem[]): [string, ActivityItem[]][] {
@@ -267,7 +305,7 @@ export function RecentActivity({ url, onUnauthorized }: { url: string; onUnautho
     <ul className="divide-y divide-line">
       {items.map((i) => (
         <li key={i.id} className="flex gap-3 py-2.5">
-          <span className="w-11 shrink-0 pt-0.5 font-mono text-xs tabular-nums text-mute">{i.at.slice(11, 16)}</span>
+          <TimeCell at={i.at} />
           <span className="pt-1.5"><Dot tone={levelTone[i.level]} /></span>
           <span className="min-w-0 flex-1 text-sm">
             {i.message}

@@ -5,7 +5,11 @@ import { SignupForm } from "./SignupForm";
 import { LogoTile } from "../Brand";
 import { VisitTracker } from "../VisitTracker";
 
-export const metadata: Metadata = { title: "Sign up · AJ Farm" };
+export const metadata: Metadata = {
+  title: "Sign up · AJ Farm",
+  description: "Create your AJ Farm Pilot account, add your ESP32 board and control farm lights and water pumps from your phone.",
+  alternates: { canonical: "/signup" },
+};
 
 const STEPS = [
   ["1", "Create your account"],

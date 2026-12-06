@@ -5,6 +5,7 @@ import { connection } from "next/server";
 import { getSession } from "@/lib/session";
 import { isStaff, listUsers } from "@/lib/users";
 import { UsersAdmin } from "./UsersAdmin";
+import { PageHeader } from "../PageHeader";
 
 export const metadata: Metadata = { title: "Users & clients · AJ Farm" };
 
@@ -29,5 +30,10 @@ async function AuthedUsers() {
     console.error("[users]", (e as Error).message);
     users = null;
   }
-  return <UsersAdmin me={session.uid} role={session.role} users={users} />;
+  return (
+    <>
+      <PageHeader session={session} title={session.role === "master" ? "Users & clients" : "Clients"} />
+      <UsersAdmin me={session.uid} role={session.role} users={users} />
+    </>
+  );
 }

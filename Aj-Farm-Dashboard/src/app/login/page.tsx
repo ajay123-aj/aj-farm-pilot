@@ -5,7 +5,11 @@ import { Suspense } from "react";
 import { LoginForm } from "./LoginForm";
 import { LogoTile } from "../Brand";
 
-export const metadata: Metadata = { title: "Sign in · AJ Farm" };
+export const metadata: Metadata = {
+  title: "Sign in · AJ Farm",
+  description: "Sign in to AJ Farm Pilot to watch and control your farm lights, water pumps and tank level live.",
+  alternates: { canonical: "/login" },
+};
 
 async function FormWithNext({ searchParams }: { searchParams: PageProps<"/login">["searchParams"] }) {
   const { next } = await searchParams;
@@ -14,7 +18,7 @@ async function FormWithNext({ searchParams }: { searchParams: PageProps<"/login"
 
 const AFTER = [
   ["💡", "Switch your 4 lights and set their timetable"],
-  ["💧", "Run the drip pump and fill the tank"],
+  ["💧", "Run your 4 water pumps and keep the tank full"],
   ["⚡", "See if the light (mains) is on and the battery %"],
   ["🛡️", "Pumps are protected automatically"],
 ];

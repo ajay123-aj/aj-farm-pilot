@@ -8,6 +8,11 @@
  * Level % comes from two calibration distances set on the dashboard:
  *   emptyCm = sensor -> tank bottom, fullCm = sensor -> full water line.
  * After 5 failed pings in a row the reading is marked invalid (ok() = false).
+ *
+ * No sensor attached: the Echo pin (GPIO 36) floats and noise looks like echoes. So a ping only
+ * counts if Echo is LOW before the trigger and goes HIGH soon after it, and a reading only counts
+ * when 3 of the last 5 pings agree (TANK_AGREE_CM). Random noise never agrees, so ok() stays false
+ * and the dashboard shows "no reading" instead of a made-up level.
  */
 class TankService {
 public:
@@ -24,12 +29,13 @@ public:
 
 private:
   float ping();
+  bool agreed(float& median) const;
 
   uint8_t _trig, _echo;
   uint16_t _emptyCm = AUTO_TANK_EMPTY_CM, _fullCm = AUTO_TANK_FULL_CM;
   uint32_t _capacity = AUTO_TANK_LITRES;
   float _hist[5] = {0};
-  uint8_t _count = 0, _next = 0, _fails = 0;
+  uint8_t _count = 0, _next = 0, _fails = 0, _unstable = 0;
   float _distance = 0;
   bool _ok = false;
   unsigned long _last = 0;

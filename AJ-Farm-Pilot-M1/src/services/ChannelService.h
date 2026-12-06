@@ -10,12 +10,13 @@
  *  Manual mode   : output follows ON/OFF commands from the dashboard.
  *  Schedule mode : output is ON while any schedule rule is active (needs internet time).
  *  Level mode    : pumps with the water sensor - runs from the tank level (AutomationService).
+ *  Moisture mode : pumps with the soil sensor - waters when the soil is dry (AutomationService).
  *
  *  A policy (AutomationService) can force an output OFF with a reason (power saving, tank empty...).
  *  A manual ON is refused while blocked, and a manual pump that gets blocked is switched to OFF.
  *
  *  Config payload (MQTT <base>/ch/<n>/config), ';' separated, any order:
- *    mode=manual|schedule|level    (level needs sensor=tank)
+ *    mode=manual|schedule|level|moisture   (level needs sensor=tank, moisture needs soil=1)
  *    name=Water pump
  *    rules=<rule>,<rule>,...        (empty = no rules, max CHANNEL_MAX_RULES)
  *  Pumps only:
@@ -24,6 +25,9 @@
  *    high=95                        % - stops at or above this (100 = off)      (sensor=tank)
  *    start=30                       % - level mode starts at or below this      (sensor=tank)
  *    maxRun=60;rest=30              minutes: max run, then rest (maxRun=0 = no limit)
+ *    soil=0|1                       follow the soil moisture sensor
+ *    wet=60                         % - with soil=1: stops / won't start at or above this
+ *    dry=35                         % - moisture mode starts at or below this   (soil=1)
  *
  *  Rules ('|' separated fields, local time):
  *    d|06:00|06:30|127|2026-12-01|2026-12-31    daily on/off on weekdays (days bitmask),

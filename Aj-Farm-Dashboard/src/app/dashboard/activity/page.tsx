@@ -5,6 +5,7 @@ import { connection } from "next/server";
 import { getSession } from "@/lib/session";
 import { listBoards } from "@/lib/boards";
 import { AllActivity } from "./AllActivity";
+import { PageHeader } from "../PageHeader";
 
 export const metadata: Metadata = { title: "Activity · AJ Farm" };
 
@@ -29,5 +30,10 @@ async function AuthedActivity() {
   } catch (e) {
     console.error("[activity]", (e as Error).message);
   }
-  return <AllActivity boards={boards} />;
+  return (
+    <>
+      <PageHeader session={session} title="All activity" />
+      <AllActivity boards={boards} />
+    </>
+  );
 }

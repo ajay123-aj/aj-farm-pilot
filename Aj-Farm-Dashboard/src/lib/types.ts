@@ -1,9 +1,28 @@
 export type OnOff = "ON" | "OFF";
-/** level = tank-fill pump runs from the tank level (start / stop %). */
-export type ChannelMode = "manual" | "schedule" | "level";
-export type ChannelKind = "light" | "drip" | "fill";
+/**
+ * level    = a pump with the water sensor runs from the tank level (start / stop %).
+ * moisture = a pump with the soil sensor waters when the soil is dry (dry / wet %), firmware 2.3+.
+ */
+export type ChannelMode = "manual" | "schedule" | "level" | "moisture";
+/** Firmware 2.2+: light | pump. Older boards: drip / fill for their two fixed pumps. */
+export type ChannelKind = "light" | "pump" | "drip" | "fill";
+/** Water sensor a pump follows (firmware 2.2+). */
+export type WaterSensor = "none" | "tank";
+/** One pump's own water-sensor and safety settings (firmware 2.2+). */
+export type PumpWater = {
+  sensor: WaterSensor;
+  low: number;      // % - with the sensor: won't run below this (0 = off)
+  high: number;     // % - with the sensor: stops at or above this (100 = off)
+  start: number;    // % - level mode starts at or below this
+  maxRun: number;   // minutes per run, then rests (0 = no limit)
+  rest: number;     // minutes
+  /** Soil moisture sensor (firmware 2.3+; absent on older boards). */
+  soil?: boolean;   // follow the soil sensor: schedule skips watering wet soil
+  dry?: number;     // % - moisture mode starts at or below this
+  wet?: number;     // % - stops / skips watering at or above this
+};
 /** Why the board is holding an output OFF. */
-export type ChannelBlock = "" | "power-saving" | "tank-empty" | "tank-full" | "rest" | "no-sensor";
+export type ChannelBlock = "" | "power-saving" | "tank-empty" | "tank-full" | "rest" | "no-sensor" | "soil-wet" | "no-soil-sensor";
 
 /**
  * Schedule rules (times are the board's local time, IST).
@@ -28,15 +47,20 @@ export type Channel = {
   want?: boolean;          // what the mode asks for, before safety blocks
   block?: ChannelBlock;
   onSec?: number;          // seconds since it turned on
+} & Partial<PumpWater> & {
+  restSec?: number;        // pump resting after max run: seconds left
 };
 
 export type AutomationSettings = {
   powerSaving: { enabled: boolean; active: boolean; limit: number; resume: number };
   tank: { emptyCm: number; fullCm: number; litres: number };
-  fill: { start: number; stop: number; maxMin: number; restMin: number; restLeftSec: number };
-  drip: { dryRun: number };
+  /** Firmware 2.1 and older only: one shared fill / drip setting. 2.2+ has them per pump. */
+  fill?: { start: number; stop: number; maxMin: number; restMin: number; restLeftSec: number };
+  drip?: { dryRun: number };
   /** Pumps ignore the tank-level and battery guards (firmware 2.1+). */
   bypass?: boolean;
+  /** Soil sensor calibration: reading in dry soil (= 0 %) and in water (= 100 %), firmware 2.3+. */
+  soil?: { dryMv: number; wetMv: number };
 };
 
 /** What the dashboard sends to change automation settings (flat, matches the board's keys). */
@@ -53,6 +77,9 @@ export type AutomationInput = {
   fillMax: number;
   fillRest: number;
   bypass: boolean;
+  /** Soil sensor calibration (only sent to boards that report it, firmware 2.3+). */
+  soilDryMv?: number;
+  soilWetMv?: number;
 };
 
 // Shape of the JSON the ESP32 publishes on <base>/info (firmware 1.4+)
@@ -61,6 +88,8 @@ export type DeviceInfo = {
     name: string;
     id: string;
     firmware: string;
+    /** BOARD_MODEL in Config.h ("m1"), firmware 2.2.1+ */
+    model?: string;
     chip: string;
     cpuMhz: number;
     uptimeSec: number;
@@ -95,10 +124,15 @@ export type DeviceInfo = {
     charging?: boolean;  // firmware 2.0+
     pin: number;
   };
-  /** Mains (light) present - ZMPT101B, firmware 2.0+ */
-  grid?: { present: boolean; volts: number; rmsMv: number; pin: number };
+  /**
+   * Mains (light) present - ZMPT101B, firmware 2.0+.
+   * sensor = false (firmware 2.2.1+): no module on the pin, present / volts mean nothing. Use mainsGrid().
+   */
+  grid?: { sensor?: boolean; present: boolean; volts: number; rmsMv: number; biasMv?: number; pin: number };
   /** Tank level - JSN-SR04T, firmware 2.0+. percent = -1 when there is no reading. */
   tank?: { ok: boolean; distanceCm: number; percent: number; litres: number };
+  /** Soil moisture - capacitive sensor, firmware 2.3+. percent = -1 when there is no reading (0 = dry, 100 = wet). */
+  soil?: { ok: boolean; mv: number; percent: number; pin: number };
   automation?: AutomationSettings;
   time?: { synced: boolean; local: string; tz: string };
   channels?: Channel[];
@@ -180,10 +214,26 @@ export type BoardView = {
   createdAt: string;
   ownerId: number | null;        // client who owns it; null = not given to a client
   ownerName: string | null;      // owner's username
+  modelId: number | null;        // board_models.id (null only if the database predates models)
+  modelCode: string | null;      // "m1" = BOARD_MODEL in Config.h
+  modelName: string | null;      // "M1"
+};
+
+/** A board model / hardware version (M1, M2...). Managed by the super admin. */
+export type BoardModel = {
+  id: number;
+  code: string;          // "m1" = BOARD_MODEL in the firmware's Config.h
+  name: string;          // "M1"
+  description: string;
+  active: boolean;       // false = retired: not offered for new boards
+  createdAt: string;
+  boards: number;        // boards using it
 };
 
 /** Board list entry with its live state (Boards page and board picker). */
-export type BoardSummary = Pick<BoardView, "boardId" | "name" | "ownerName"> & {
+export type BoardSummary = Pick<BoardView, "boardId" | "name" | "ownerName" | "modelCode" | "modelName"> & {
+  /** Model the board itself reports (firmware 2.2.1+); differs from modelCode = flashed with the wrong firmware. */
+  reportedModel: string | null;
   status: "online" | "offline" | "unknown";
   brokerConnected: boolean;
   /** When the board's last report arrived (server ms); null = none yet. Details below are from it. */
@@ -196,6 +246,8 @@ export type BoardSummary = Pick<BoardView, "boardId" | "name" | "ownerName"> & {
   mains: boolean | null;
   /** Tank % (null = no reading). */
   tank: number | null;
+  /** Soil moisture % (null = no reading / no sensor). */
+  soil: number | null;
   lights: { on: number; total: number } | null;
   pumps: { on: number; total: number } | null;
   /** Short warnings from the last report ("Mains off", "Battery low"...). */
@@ -252,6 +304,8 @@ export type Analytics = {
     filledL: number | null;   // ≈ litres that came in (level going up)
     usedL: number | null;     // ≈ litres that went out (level going down)
   };
+  /** Soil moisture (0 = dry, 100 = wet); all null when the board has no soil sensor readings in the range. */
+  soil: { points: { at: string; pct: number | null }[]; minPct: number | null; maxPct: number | null; avgPct: number | null };
   battery: { points: { at: string; pct: number | null; v: number | null }[]; minPct: number | null; avgPct: number | null };
   grid: {
     outages: number;

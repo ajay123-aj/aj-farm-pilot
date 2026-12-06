@@ -4,7 +4,8 @@
 #include "../config/Config.h"
 
 // Level: pumps with the water sensor only - on at <= levelStart %, off at >= highStop %
-enum class ChannelMode : uint8_t { Manual, Schedule, Level };
+// Moisture: pumps with the soil sensor only - on at soil <= soilDry %, off at >= soilWet %
+enum class ChannelMode : uint8_t { Manual, Schedule, Level, Moisture };
 enum class ChannelKind : uint8_t { Light, Pump };          // fixed per output, CHANNEL_KINDS
 enum class WaterSensor : uint8_t { None, Tank };           // sensor a pump follows (Tank = JSN-SR04T)
 enum class RuleType : uint8_t { Daily, Once, Cycle };
@@ -41,6 +42,7 @@ struct Channel {
   bool on = false;          // current output state
   bool want = false;        // what manual/schedule/level asks for (before safety blocks)
   String block;             // why the output is forced off: "" | power-saving | tank-empty | tank-full | rest | no-sensor
+                            //   | soil-wet | no-soil-sensor
   unsigned long onSince = 0;  // millis() when the output last turned on
   bool manualOn = false;    // state to use in manual mode (saved)
   ScheduleRule rules[CHANNEL_MAX_RULES];
@@ -53,8 +55,13 @@ struct Channel {
   uint8_t levelStart = AUTO_FILL_START; // % - level mode: starts at or below this
   uint16_t maxRunMin = 0;               // max minutes per run, then rests restMin (0 = no limit)
   uint16_t restMin = AUTO_FILL_REST_MIN;
+  bool soil = false;                    // follow the soil moisture sensor
+  uint8_t soilDry = SOIL_PUMP_DRY;      // % - moisture mode: starts at or below this
+  uint8_t soilWet = SOIL_PUMP_WET;      // % - with the soil sensor: stops / won't start at or above this
 
   // ---- Runtime (not saved) ----
   bool levelWant = false;               // level-mode hysteresis
+  bool soilWant = false;                // moisture-mode hysteresis
+  bool soilHeld = false;                // schedule mode: soil wet, watering skipped (until SOIL_HYST % drier)
   unsigned long restUntil = 0;          // millis() when it may run again after max run (0 = no rest)
 };

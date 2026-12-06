@@ -1,27 +1,24 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { BoardSummary, Channel, DeviceInfo, OnOff, Role, Snapshot } from "@/lib/types";
+import type { Channel, DeviceInfo, OnOff, Role, Snapshot } from "@/lib/types";
 import { BoardContext } from "./board-context";
-import { logout } from "../login/actions";
 import { ago, bytes, duration, signal } from "./format";
+import { fmtClock } from "@/lib/time-format";
+import { useHour12 } from "../clock";
 import {
-  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconDrop, IconHome, IconLeafSave, IconLink, IconPlug, IconWifi, IconChart,
+  Banner, Bars, Card, CardHead, Dot, Empty, IconBolt, IconBulb, IconChip, IconDrop, IconHome, IconLeafSave, IconLink, IconPlug, IconSprout, IconWifi, IconChart,
   Lamp, Leaf, Ring, Rows, SectionTitle, Sparkline, toneColor, type Tone,
 } from "./ui";
-import { GridCard, PowerSavingCard, SensorBypassCard, TankCard, WaterSettingsCard } from "./Water";
-import { blockLabel, kindOf } from "@/lib/channels";
+import { GridCard, PowerSavingCard, SensorBypassCard, SoilCard, TankCard, WaterSettingsCard, soilTone } from "./Water";
+import { blockLabel, dryRunLevel, kindLabel, kindOf, mainsGrid, noMainsSensor, soilPct, soilUsed, tankUsed } from "@/lib/channels";
 import { SlotTiles, configMatches, type ConfigPayload, type SlotStatus } from "./Channels";
 import { WifiButton, WifiDialog } from "./WifiDialog";
 import { RestartButton } from "./RestartButton";
 import { ActivityLog, RecentActivity } from "./ActivityLog";
 import { Reports } from "./Reports";
-import { accountLinks, roleName } from "./nav";
-import { LogoTile } from "../Brand";
-import { Menu } from "./Menu";
-import { ThemeButton, ThemeSwitch } from "../theme";
+import { AppHeader, Breadcrumb, LiveChip } from "./AppHeader";
 
 const STALE_MS = 35_000;      // board reports every 10 s; 3+ missed reports = stale
 const CMD_TIMEOUT_MS = 6_000; // how long to wait for the board to confirm a change
@@ -47,14 +44,14 @@ function addPoint(h: History, info: DeviceInfo): History {
 }
 
 export function Dashboard({
-  user, role, board, boards, initial,
+  user, role, board, initial,
 }: {
   user: string;
   role: Role;
-  board: { boardId: string; name: string };
-  boards: BoardSummary[];
+  board: { boardId: string; name: string; modelCode: string | null; modelName: string | null };
   initial: Snapshot;
 }) {
+  const h12 = useHour12();
   const api = `/api/boards/${encodeURIComponent(board.boardId)}`;
   const here = `/dashboard/${encodeURIComponent(board.boardId)}`;
   const [snap, setSnap] = useState<Snapshot>(initial);
@@ -163,7 +160,8 @@ export function Dashboard({
   const onCount = lights?.filter((c) => c.state === "ON").length ?? 0;
   const pumpsOn = pumps?.filter((c) => c.state === "ON").length ?? 0;
   const tank = info?.tank;
-  const grid = info?.grid;
+  const grid = mainsGrid(info);
+  const noGridSensor = noMainsSensor(info);
   const ps = info?.automation?.powerSaving;
   const bNow = boardTime(info?.time?.local, device.infoAt, now);
   const linkTone: Tone = !broker.connected ? "bad" : live !== "live" ? "warn" : online ? "ok" : "warn";
@@ -171,16 +169,21 @@ export function Dashboard({
   const view = useView();
   const pumpsBlocked = online ? (pumps ?? []).filter((c) => c.block) : [];
   const tankPct = tank?.ok && tank.percent >= 0 ? tank.percent : null;
+  const soil = info?.soil;
+  const soilNow = soilPct(info);
 
   // Everything that needs attention, shown on Overview and counted on the menu
   const alerts: { tone: "bad" | "warn"; text: ReactNode; to: View }[] = [];
   if (!broker.connected) alerts.push({ tone: "bad", to: "network", text: <>The dashboard can&apos;t reach the MQTT broker at <code className="font-mono">{broker.url}</code>{broker.error ? <> ({broker.error})</> : null}. Retrying every 3 s.</> });
   else if (!online) alerts.push({ tone: "bad", to: "network", text: <>The board is offline. Check its power and WiFi.</> });
   if (online && grid && !grid.present) alerts.push({ tone: "warn", to: "power", text: <><b>Light (mains) is OFF</b>. The farm is running on battery{bat?.present ? ` (${bat.percent}%)` : ""}.</> });
-  if (online && ps?.active) alerts.push({ tone: "warn", to: "power", text: <><b>Power saving is on</b>: battery at or below {ps.limit}%, both pumps are held off until {ps.resume}% or charging.</> });
+  const reported = info?.device.model;
+  if (online && reported && board.modelCode && reported !== board.modelCode) alerts.push({ tone: "warn", to: "network", text: <>This board runs <b>{reported.toUpperCase()}</b> firmware but is set as model <b>{board.modelName ?? board.modelCode}</b>. Change the model on the board list (⋮ → Edit board) or flash the right firmware.</> });
+  if (online && ps?.active) alerts.push({ tone: "warn", to: "power", text: <><b>Power saving is on</b>: battery at or below {ps.limit}%, all pumps are held off until {ps.resume}% or charging.</> });
   if (online && info?.automation?.bypass) alerts.push({ tone: "warn", to: "water", text: <><b>Sensor bypass is on</b>: pumps run on schedule without tank-level or battery checks.</> });
   if (online && bat?.present && bat.low && !bat.charging) alerts.push({ tone: "warn", to: "power", text: <>Battery is low: <b>{bat.percent}%</b> ({bat.voltage.toFixed(2)} V). Recharge it soon.</> });
-  if (online && tank && !tank.ok) alerts.push({ tone: "warn", to: "water", text: <>No reading from the tank sensor. Check the JSN-SR04T wiring.</> });
+  if (online && tank && !tank.ok && tankUsed(info)) alerts.push({ tone: "warn", to: "water", text: <>No reading from the tank sensor, so pumps that follow it are held off. Check the JSN-SR04T is attached and wired.</> });
+  if (online && soil && !soil.ok && soilUsed(info)) alerts.push({ tone: "warn", to: "water", text: <>No reading from the soil moisture sensor. Pumps on Auto by moisture are held off; scheduled pumps water as normal. Check the sensor on GPIO {soil.pin}.</> });
   for (const p of pumpsBlocked) {
     if (p.block === "power-saving") continue; // already explained above
     alerts.push({ tone: "warn", to: "water", text: <><b>{p.name}</b> is held off: {blockLabel(p.block)}.</> });
@@ -200,42 +203,25 @@ export function Dashboard({
     <BoardContext value={board.boardId}>
     <div className="flex-1 pb-24 lg:pb-0">
       {/* ---------- Header ---------- */}
-      <header className="sticky top-0 z-20 px-3 pt-3 sm:px-6">
-        <div className="card-shadow relative mx-auto flex max-w-7xl items-center gap-2 rounded-2xl border border-line bg-surface/80 px-2 py-2 backdrop-blur-md sm:gap-3 sm:px-4">
-          {/* Logo + name: tablet/desktop only, a phone needs the room for the board name */}
-          <a href="#overview" className="hidden min-w-0 shrink-0 items-center gap-2.5 font-semibold sm:flex">
-            <LogoTile size={36} />
-            <span className="hidden leading-tight md:block">
-              <span className="font-bold tracking-tight">AJ Farm</span>
-              <span className="block text-xs font-normal text-mute">{current.label}</span>
-            </span>
-          </a>
-
-          <Link
-            href="/dashboard"
-            title="All boards"
-            aria-label="All boards"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1 rounded-xl border border-line text-lg text-mute transition hover:bg-surface-2 hover:text-ink sm:h-9 sm:w-auto sm:px-2.5 sm:text-sm sm:font-medium"
-          >
-            <span aria-hidden>‹</span><span className="hidden sm:inline">Boards</span>
-          </Link>
-          <BoardPicker current={board} boards={boards} section={current.label} tone={linkTone} />
-
-          <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <AppHeader
+        section={current.label}
+        logoHref="#overview"
+        user={user}
+        role={role}
+        right={
+          <>
             {/* Phone: the live state is the dot on the board button */}
-            <span
-              className="hidden h-9 items-center gap-2 rounded-lg border border-line px-3 text-sm sm:inline-flex"
+            <LiveChip
+              tone={linkTone}
               title={`Broker ${broker.connected ? "connected" : "disconnected"} · stream ${live}`}
-            >
-              <Dot tone={linkTone} />
-              <span>{!broker.connected ? "Broker down" : live === "live" ? "Live" : live === "lost" ? "Reconnecting…" : "Connecting…"}</span>
-            </span>
+              label={!broker.connected ? "Broker down" : live === "live" ? "Live" : live === "lost" ? "Reconnecting…" : "Connecting…"}
+            />
             <WifiButton info={info} online={online} onClick={() => setWifiOpen(true)} />
-            <ThemeButton className="hidden sm:grid" />
-            <UserMenu user={user} role={role} />
-          </div>
-        </div>
-      </header>
+          </>
+        }
+      >
+        <Breadcrumb current={board} tone={linkTone} />
+      </AppHeader>
 
       {wifiOpen && (
         <WifiDialog
@@ -269,7 +255,7 @@ export function Dashboard({
           </nav>
           <div className="card-shadow mt-4 rounded-3xl border border-line bg-surface p-4 text-sm">
             <p className="flex items-center gap-2 font-medium"><Dot tone={deviceTone} /> {deviceLabel}</p>
-            <p className="mt-1 font-mono text-2xl font-semibold tabular-nums">{info?.time?.synced && bNow ? bNow.toTimeString().slice(0, 8) : "--:--:--"}</p>
+            <p className="mt-1 font-mono text-2xl font-semibold tabular-nums">{info?.time?.synced && bNow ? fmtClock(bNow, h12) : "--:--:--"}</p>
             <p className="text-xs text-mute">Last report {ago(device.infoAt, now)}</p>
           </div>
         </aside>
@@ -293,7 +279,7 @@ export function Dashboard({
                     sub: bat?.present ? `${bat.voltage.toFixed(2)} V` : "power",
                   },
                   { label: "Tank", value: tank ? (tankPct !== null ? `${tankPct}%` : "No reading") : "—", sub: tank?.ok && tank.litres ? `≈ ${tank.litres.toLocaleString("en-IN")} L` : "water level" },
-                  { label: "Light", value: grid ? (grid.present ? "ON" : "OFF") : "—", sub: grid ? (grid.present ? `≈ ${grid.volts} V AC` : "power cut") : "mains" },
+                  { label: "Light", value: grid ? (grid.present ? "ON" : "OFF") : noGridSensor ? "No sensor" : "—", sub: grid ? (grid.present ? `≈ ${grid.volts} V AC` : "power cut") : "mains" },
                   { label: "Uptime", value: info ? duration(uptime) : "—", sub: "since boot" },
                 ]}
                 hint={!info && broker.connected
@@ -320,8 +306,8 @@ export function Dashboard({
               <SectionTitle kicker="At a glance" title="All statuses" />
               <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-4">
                 <StatusTile to="power" icon={<IconPlug />} label="Light (mains)"
-                  value={!grid ? "—" : grid.present ? "ON" : "OFF"}
-                  sub={!grid ? "no data" : grid.present ? `≈ ${grid.volts} V AC` : "running on battery"}
+                  value={!grid ? (noGridSensor ? "No sensor" : "—") : grid.present ? "ON" : "OFF"}
+                  sub={!grid ? (noGridSensor ? "ZMPT101B not attached" : "no data") : grid.present ? `≈ ${grid.volts} V AC` : "running on battery"}
                   tone={!online || !grid ? "idle" : grid.present ? "ok" : "bad"} />
                 <StatusTile to="power" icon={<IconBolt />} label="Battery"
                   value={!bat ? "—" : !bat.present ? "USB" : bat.charging ? "Charging" : `${bat.percent}%`}
@@ -330,7 +316,13 @@ export function Dashboard({
                 <StatusTile to="water" icon={<IconDrop />} label="Water tank"
                   value={tankPct !== null ? `${tankPct}%` : tank ? "No reading" : "—"}
                   sub={tank?.ok ? (tank.litres ? `≈ ${tank.litres.toLocaleString("en-IN")} L` : `${tank.distanceCm.toFixed(0)} cm`) : "JSN-SR04T"}
-                  tone={!online || tankPct === null ? "idle" : tankPct < (info?.automation?.drip.dryRun ?? 10) ? "bad" : tankPct <= (info?.automation?.fill.start ?? 30) ? "warn" : "ok"} />
+                  tone={!online || tankPct === null ? "idle" : tankPct < (dryRunLevel(info) ?? 10) ? "bad" : tankPct <= (info?.automation?.fill?.start ?? 30) ? "warn" : "ok"} />
+                {soil && (
+                  <StatusTile to="water" icon={<IconSprout />} label="Soil moisture"
+                    value={soilNow !== null ? `${soilNow}%` : "No reading"}
+                    sub={soil.ok ? `${soil.mv} mV` : "capacitive sensor"}
+                    tone={soilTone(soilNow, online, info)} />
+                )}
                 <StatusTile to="power" icon={<IconLeafSave />} label="Power saving"
                   value={!ps ? "—" : !ps.enabled ? "Off" : ps.active ? "Active" : "Armed"}
                   sub={ps?.enabled ? `pumps stop at ${ps.limit}%` : "pumps not limited"}
@@ -378,7 +370,7 @@ export function Dashboard({
                             <span className="min-w-0 flex-1">
                               <span className="block truncate font-medium">{c.name}</span>
                               <span className="block text-xs text-mute">
-                                {k === "light" ? "Light" : k === "drip" ? "Drip pump" : "Tank fill"} · {c.mode === "manual" ? "Manual" : c.mode === "level" ? "Auto by level" : "Schedule"}
+                                {kindLabel(k, c.sensor, c.soil)} · {c.mode === "manual" ? "Manual" : c.mode === "level" ? "Auto by level" : c.mode === "moisture" ? "Auto by moisture" : "Schedule"}
                                 {online && c.block ? <span className="text-warn"> · {blockLabel(c.block)}</span> : null}
                               </span>
                             </span>
@@ -427,7 +419,10 @@ export function Dashboard({
                 right={pumps ? <span className="text-sm text-mute">{pumpsOn} of {pumps.length} running</span> : null}
               />
               <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
-                <TankCard className="xl:col-span-4" info={info} online={online} />
+                <div className="space-y-4 xl:col-span-4">
+                  <TankCard info={info} online={online} />
+                  {soil && <SoilCard info={info} online={online} />}
+                </div>
                 <div className="xl:col-span-8">
                   <SlotTiles
                     className="grid grid-cols-1 items-start gap-4 md:grid-cols-2"
@@ -439,7 +434,8 @@ export function Dashboard({
                     onManual={onManual}
                     onConfig={onConfig}
                     automation={info?.automation}
-                    emptyText={online ? "Flash firmware 2.0 to get the drip and tank-fill pumps." : undefined}
+                    soilNow={soilNow}
+                    emptyText={online ? "Flash firmware 2.0 or newer to get the pumps." : undefined}
                   />
                 </div>
               </div>
@@ -508,9 +504,10 @@ export function Dashboard({
                     <Rows rows={[
                       ["Chip", `${info.device.chip} @ ${info.device.cpuMhz} MHz`],
                       ["Firmware", info.device.firmware],
+                      ["Model", `${board.modelName ?? "—"}${info.device.model ? ` (board reports ${info.device.model.toUpperCase()})` : ""}`],
                       ["Free memory", bytes(info.device.freeHeap)],
                       ["Uptime", duration(uptime)],
-                      ["Board clock", info.time?.synced && bNow ? `${bNow.toLocaleString("en-IN", { hour12: false })} (${info.time.tz})` : "Not set"],
+                      ["Board clock", info.time?.synced && bNow ? `${bNow.toLocaleDateString("en-IN")} ${fmtClock(bNow, h12)} (${info.time.tz})` : "Not set"],
                       ["Board ID", board.boardId],
                       ["Device ID", info.device.id],
                     ]} />
@@ -638,85 +635,6 @@ function StatusTile({ to, icon, label, value, sub, tone }: { to: View; icon: Rea
   );
 }
 
-/* ---------- board picker ---------- */
-
-const statusTone = (b: BoardSummary): Tone => (!b.brokerConnected ? "idle" : b.status === "online" ? "ok" : b.status === "offline" ? "bad" : "idle");
-
-function BoardPicker({ current, boards, section, tone }: {
-  current: { boardId: string; name: string }; boards: BoardSummary[]; section: string; tone: Tone;
-}) {
-  return (
-    <Menu
-      label="Switch board"
-      className="min-w-0 flex-1 sm:flex-none"
-      summaryClassName="flex h-10 min-w-0 items-center gap-2 rounded-xl border border-line px-3 hover:bg-surface-2 sm:h-9 sm:rounded-lg sm:max-w-60"
-      width="sm:w-72"
-      button={
-        <>
-          <Dot tone={tone} />
-          <span className="min-w-0 flex-1 leading-tight">
-            <span className="block truncate text-sm font-semibold">{current.name}</span>
-            <span className="block truncate text-[11px] text-mute sm:hidden">{section}</span>
-          </span>
-          <span aria-hidden className="text-mute transition group-open:rotate-180">▾</span>
-        </>
-      }
-    >
-      <p className="px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-mute">Boards</p>
-      {boards.map((b) => (
-        <Link
-          key={b.boardId}
-          href={`/dashboard/${encodeURIComponent(b.boardId)}`}
-          aria-current={b.boardId === current.boardId ? "page" : undefined}
-          className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 hover:bg-surface-2 ${b.boardId === current.boardId ? "bg-surface-2 font-semibold" : ""}`}
-        >
-          <Dot tone={statusTone(b)} />
-          <span className="min-w-0 flex-1 truncate">{b.name}</span>
-          <span className="shrink-0 font-mono text-xs text-mute">{b.boardId}</span>
-        </Link>
-      ))}
-      <div className="mt-1 border-t border-line pt-1">
-        <Link href="/dashboard" className="block rounded-xl px-3 py-2.5 hover:bg-surface-2">All boards</Link>
-        <Link href="/dashboard/boards" className="block rounded-xl px-3 py-2.5 hover:bg-surface-2">Add or edit boards</Link>
-      </div>
-    </Menu>
-  );
-}
-
-/* ---------- user menu ---------- */
-
-function UserMenu({ user, role }: { user: string; role: Role }) {
-  return (
-    <Menu
-      label="Account"
-      align="right"
-      width="sm:w-72"
-      summaryClassName="grid h-10 w-10 place-items-center rounded-full bg-gradient-to-br from-leaf/30 to-brand/25 text-sm font-bold uppercase text-brand ring-1 ring-line transition hover:ring-brand/40 sm:h-9 sm:w-9"
-      button={user.slice(0, 1)}
-    >
-      <div className="flex items-center gap-3 px-3 pt-2 pb-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-gradient-to-br from-leaf/30 to-brand/25 font-bold uppercase text-brand">{user.slice(0, 1)}</span>
-        <span className="min-w-0">
-          <span className="block truncate font-semibold text-ink">{user}</span>
-          <span className="block text-xs text-mute capitalize">{roleName(role)}</span>
-        </span>
-      </div>
-      <div className="border-t border-line px-1 pt-3 pb-2">
-        <p className="mb-1.5 px-2 text-xs font-medium uppercase tracking-wider text-mute">Theme</p>
-        <ThemeSwitch />
-      </div>
-      <div className="border-t border-line pt-1">
-        {accountLinks(role).map((l) => (
-          <Link key={l.href} href={l.href} className="block rounded-xl px-3 py-2.5 font-medium hover:bg-surface-2">{l.label}</Link>
-        ))}
-      </div>
-      <form action={logout} className="mt-1 border-t border-line pt-1">
-        <button className="w-full rounded-xl px-3 py-2.5 text-left font-medium text-bad hover:bg-bad/10">Sign out</button>
-      </form>
-    </Menu>
-  );
-}
-
 /* ---------- hero: sky over a field ---------- */
 
 function FieldHero({
@@ -734,6 +652,7 @@ function FieldHero({
   stats: { label: string; value: string; sub: string }[];
   hint: ReactNode;
 }) {
+  const h12 = useHour12();
   const sky = online
     ? "linear-gradient(165deg, #0f3d26 0%, #1f6a3c 45%, #6fae3a 100%)"
     : "linear-gradient(165deg, #1d2329 0%, #323c45 55%, #56606a 100%)";
@@ -768,7 +687,7 @@ function FieldHero({
         </div>
         <div className="text-left sm:text-right">
           <p className="font-mono text-3xl font-semibold tabular-nums sm:text-4xl">
-            {clock ? clock.toTimeString().slice(0, 8) : "--:--:--"}
+            {clock ? fmtClock(clock, h12) : "--:--:--"}
           </p>
           <p className="text-sm text-white/70">
             {clock ? `${clock.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })} · ${tz ?? ""}` : "Board clock not set"}

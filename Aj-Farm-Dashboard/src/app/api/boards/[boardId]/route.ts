@@ -6,7 +6,7 @@ import { logUser } from "@/lib/activity";
 
 /**
  * Staff, or the client who owns the board. The board ID can't change (it is flashed into the board).
- * PATCH  /api/boards/<boardId> { "name", "mqttHost", "mqttPort", "mqttUsername", "mqttPassword"?, "ownerId"? }
+ * PATCH  /api/boards/<boardId> { "name", "mqttHost", "mqttPort", "mqttUsername", "mqttPassword"?, "ownerId"?, "modelId"? }
  *        mqttPassword: omitted or "" = keep, null = remove. ownerId (staff only): client id, null = nobody
  * DELETE /api/boards/<boardId>
  */
@@ -20,7 +20,8 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/boards/[boardI
     // The next request for this board reconnects with the new settings (getHub compares them)
     const board = await updateBoard(boardId, b, session);
     const owner = b.ownerId !== undefined ? `, owner: ${board.ownerName ?? "nobody"}` : "";
-    await logUser(session, boardId, "admin", "board-update", `Changed board "${board.name}" settings${owner}`);
+    const model = b.modelId !== undefined ? `, model ${board.modelName ?? "?"}` : "";
+    await logUser(session, boardId, "admin", "board-update", `Changed board "${board.name}" settings${model}${owner}`);
     return Response.json({ ok: true, board });
   } catch (e) {
     return userErrorResponse(e);

@@ -14,7 +14,7 @@ const DAY = 24 * HOUR;
 const TANK_NOISE_PCT = 3;
 
 type PeriodRow = RowDataPacket & { kind: string; channel_id: number | null; label: string; started_at: string; ended_at: string | null };
-type ReadingRow = RowDataPacket & { at: string; tank_pct: number | null; tank_litres: number | null; battery_v: string | null; battery_pct: number | null; rssi: number | null };
+type ReadingRow = RowDataPacket & { at: string; tank_pct: number | null; tank_litres: number | null; soil_pct: number | null; battery_v: string | null; battery_pct: number | null; rssi: number | null };
 
 /**
  * Reports for one board over the last 24 h (hourly buckets) or 7 / 30 days (daily buckets, farm days).
@@ -40,7 +40,7 @@ export async function boardAnalytics(boardId: string, range: ReportRange, channe
       [boardId, to, from],
     ),
     pool.query<ReadingRow[]>(
-      "SELECT at, tank_pct, tank_litres, battery_v, battery_pct, rssi FROM board_readings WHERE board_id = ? AND at >= ? ORDER BY at",
+      "SELECT at, tank_pct, tank_litres, soil_pct, battery_v, battery_pct, rssi FROM board_readings WHERE board_id = ? AND at >= ? ORDER BY at",
       [boardId, from],
     ),
     pool.query<(RowDataPacket & { reboots: string | null; actions: string | null })[]>(
@@ -70,7 +70,7 @@ export async function boardAnalytics(boardId: string, range: ReportRange, channe
     }
     return o;
   };
-  for (const c of channels ?? []) output(c.id).name = c.name;
+  for (const c of channels ?? []) { const o = output(c.id); o.name = c.name; if (c.kind) o.kind = c.kind; }
 
   let gridOff = 0, gridLongest = 0, gridCount = 0, offline = 0, offlineCount = 0, psSec = 0;
   const outages: Analytics["grid"]["recent"] = [];
@@ -106,19 +106,21 @@ export async function boardAnalytics(boardId: string, range: ReportRange, channe
   /* ---------- readings ---------- */
   const tankPts: Analytics["tank"]["points"] = [];
   const batPts: Analytics["battery"]["points"] = [];
+  const soilPts: Analytics["soil"]["points"] = [];
   const pointMs = hourly ? env.readingEveryMin * 60_000 : range === "7d" ? HOUR : 3 * HOUR;
-  type Acc = { t: number; tank: number[]; bat: number[]; v: number[] };
+  type Acc = { t: number; tank: number[]; soil: number[]; bat: number[]; v: number[] };
   const groups: Acc[] = [];
   let minPct: number | null = null, maxPct: number | null = null;
   let filled = 0, used = 0, haveLitres = false;
   let ref: { pct: number; l: number | null } | null = null;
   let batMin: number | null = null, batSum = 0, batN = 0, rssiSum = 0, rssiN = 0;
+  let soilMin: number | null = null, soilMax: number | null = null, soilSum = 0, soilN = 0;
 
   for (const r of readings) {
     const t = wallMs(r.at);
     const key = Math.floor(t / pointMs) * pointMs;
     let gAcc = groups[groups.length - 1];
-    if (!gAcc || gAcc.t !== key) groups.push((gAcc = { t: key, tank: [], bat: [], v: [] }));
+    if (!gAcc || gAcc.t !== key) groups.push((gAcc = { t: key, tank: [], soil: [], bat: [], v: [] }));
 
     if (r.tank_pct !== null) {
       const pct = r.tank_pct;
@@ -135,6 +137,13 @@ export async function boardAnalytics(boardId: string, range: ReportRange, channe
         }
         ref = { pct, l: r.tank_litres };
       }
+    }
+    if (r.soil_pct !== null) {
+      gAcc.soil.push(r.soil_pct);
+      soilMin = soilMin === null ? r.soil_pct : Math.min(soilMin, r.soil_pct);
+      soilMax = soilMax === null ? r.soil_pct : Math.max(soilMax, r.soil_pct);
+      soilSum += r.soil_pct;
+      soilN++;
     }
     if (r.battery_pct !== null) {
       gAcc.bat.push(r.battery_pct);
@@ -153,10 +162,12 @@ export async function boardAnalytics(boardId: string, range: ReportRange, channe
     if (lastT !== null && gr.t - lastT > 2.5 * pointMs) {
       const at = wallStamp(lastT + pointMs);
       tankPts.push({ at, pct: null });
+      soilPts.push({ at, pct: null });
       batPts.push({ at, pct: null, v: null });
     }
     const at = wallStamp(gr.t);
     tankPts.push({ at, pct: avg(gr.tank) });
+    soilPts.push({ at, pct: avg(gr.soil) });
     batPts.push({ at, pct: avg(gr.bat), v: avg(gr.v) });
     lastT = gr.t;
   }
@@ -176,6 +187,7 @@ export async function boardAnalytics(boardId: string, range: ReportRange, channe
       filledL: haveLitres ? Math.round(filled) : null,
       usedL: haveLitres ? Math.round(used) : null,
     },
+    soil: { points: soilPts, minPct: soilMin, maxPct: soilMax, avgPct: soilN ? Math.round(soilSum / soilN) : null },
     battery: { points: batPts, minPct: batMin, avgPct: batN ? Math.round(batSum / batN) : null },
     grid: {
       outages: gridCount, offSec: Math.round(gridOff), longestSec: Math.round(gridLongest),

@@ -1,8 +1,8 @@
 import "server-only";
 import { EventEmitter } from "node:events";
 import mqtt, { type MqttClient } from "mqtt";
-import type { AutomationInput, BoardSummary, ChannelMode, DeviceInfo, OnOff, ScheduleRule, Snapshot, WifiNetwork, WifiResult } from "./types";
-import { kindOf, ruleToWire } from "./channels";
+import type { AutomationInput, BoardSummary, ChannelMode, PumpWater, DeviceInfo, OnOff, ScheduleRule, Snapshot, WifiNetwork, WifiResult } from "./types";
+import { kindOf, mainsGrid, ruleToWire, soilPct, soilUsed, tankUsed } from "./channels";
 import { topicBase } from "./board-rules.mjs";
 import type { BoardConn } from "./boards";
 import { attachRecorder } from "./recorder";
@@ -223,6 +223,11 @@ export function channelName(board: BoardConn, id: number): string {
   return hubs().get(board.boardId)?.state.device.info?.channels?.find((c) => c.id === id)?.name ?? `Output ${id}`;
 }
 
+/** An output as the board last reported it (null if unknown). */
+export function channelInfo(board: BoardConn, id: number) {
+  return hubs().get(board.boardId)?.state.device.info?.channels?.find((c) => c.id === id) ?? null;
+}
+
 /** Name, live status and the main readings of each board (connects to every board's broker). */
 export function summarize(boards: BoardConn[]): BoardSummary[] {
   return boards.map((b) => {
@@ -234,12 +239,14 @@ export function summarize(boards: BoardConn[]): BoardSummary[] {
     const count = (l: typeof chans) => (l.length ? { on: l.filter((c) => c.state === "ON").length, total: l.length } : null);
     const bat = info?.battery?.present ? info.battery : null;
     const tank = info?.tank;
+    const grid = mainsGrid(info);
 
     const warnings: string[] = [];
-    if (info?.grid && !info.grid.present) warnings.push("Mains off");
+    if (grid && !grid.present) warnings.push("Mains off");
     if (info?.automation?.powerSaving?.active) warnings.push("Power saving on");
     if (bat?.low && !bat.charging) warnings.push(`Battery low (${bat.percent}%)`);
-    if (tank && !tank.ok) warnings.push("Tank sensor not reading");
+    if (tank && !tank.ok && tankUsed(info)) warnings.push("Tank sensor not reading");
+    if (info?.soil && !info.soil.ok && soilUsed(info)) warnings.push("Soil sensor not reading");
     if (info?.automation?.bypass) warnings.push("Sensor bypass on");
     const blocked = pumps.filter((c) => c.block).length;
     if (blocked) warnings.push(`${blocked} pump${blocked === 1 ? "" : "s"} held off`);
@@ -248,6 +255,9 @@ export function summarize(boards: BoardConn[]): BoardSummary[] {
       boardId: b.boardId,
       name: b.name,
       ownerName: b.ownerName,
+      modelCode: b.modelCode,
+      modelName: b.modelName,
+      reportedModel: info?.device.model ?? null,
       status: state.device.status,
       brokerConnected: state.broker.connected,
       infoAt: state.device.infoAt,
@@ -255,8 +265,9 @@ export function summarize(boards: BoardConn[]): BoardSummary[] {
       uptimeSec: info?.device.uptimeSec ?? null,
       wifi: info ? { ssid: info.wifi.ssid, rssi: info.wifi.rssi } : null,
       battery: bat ? { percent: bat.percent, charging: !!bat.charging, low: bat.low } : null,
-      mains: info?.grid ? info.grid.present : null,
+      mains: grid ? grid.present : null,
       tank: tank?.ok && tank.percent >= 0 ? tank.percent : null,
+      soil: soilPct(info),
       lights: count(lights),
       pumps: count(pumps),
       warnings,
@@ -281,10 +292,13 @@ export function sendChannelCommand(board: BoardConn, id: number, cmd: OnOff | "T
 export function sendChannelConfig(
   board: BoardConn,
   id: number,
-  cfg: { mode: ChannelMode; name: string; rules: ScheduleRule[] },
+  cfg: { mode: ChannelMode; name: string; rules: ScheduleRule[]; water?: PumpWater },
 ): Promise<void> {
   const rules = cfg.rules.map(ruleToWire).join(",");
-  return publish(board, (t) => t.channelConfig(id), `mode=${cfg.mode};name=${cfg.name};rules=${rules}`);
+  const w = cfg.water;   // firmware 2.2+ pumps only
+  const soil = w?.soil !== undefined ? `;soil=${w.soil ? 1 : 0};dry=${w.dry};wet=${w.wet}` : "";   // firmware 2.3+
+  const water = w ? `;sensor=${w.sensor};low=${w.low};high=${w.high};start=${w.start};maxRun=${w.maxRun};rest=${w.rest}${soil}` : "";
+  return publish(board, (t) => t.channelConfig(id), `mode=${cfg.mode};name=${cfg.name};rules=${rules}${water}`);
 }
 
 /* ---------------- WiFi on the board ---------------- */
@@ -314,6 +328,7 @@ export function sendAutomation(board: BoardConn, a: AutomationInput): Promise<vo
     `fillStart=${a.fillStart}`, `fillStop=${a.fillStop}`, `dryRun=${a.dryRun}`,
     `fillMax=${a.fillMax}`, `fillRest=${a.fillRest}`, `bypass=${a.bypass ? 1 : 0}`,
   ];
+  if (a.soilDryMv !== undefined && a.soilWetMv !== undefined) p.push(`soilDryMv=${a.soilDryMv}`, `soilWetMv=${a.soilWetMv}`);
   return publish(board, (t) => t.automation, p.join(";"));
 }
 

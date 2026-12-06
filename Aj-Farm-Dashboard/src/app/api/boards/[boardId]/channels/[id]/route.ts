@@ -1,12 +1,12 @@
 import { boardRoute } from "@/lib/board-route";
-import { channelName, sendChannelCommand, sendChannelConfig } from "@/lib/mqtt";
+import { channelInfo, channelName, sendChannelCommand, sendChannelConfig } from "@/lib/mqtt";
 import { logUser } from "@/lib/activity";
-import { CHANNEL_COUNT, cleanName, normalizeRule, validateConfig } from "@/lib/channels";
-import type { ChannelMode, ScheduleRule } from "@/lib/types";
+import { CHANNEL_COUNT, cleanName, kindOf, normalizeRule, pumpWater, sameWater, validateConfig } from "@/lib/channels";
+import type { ChannelMode, PumpWater, ScheduleRule } from "@/lib/types";
 
 type Body =
   | { action: "set"; state: string }
-  | { action: "config"; mode: ChannelMode; name: string; rules: ScheduleRule[] };
+  | { action: "config"; mode: ChannelMode; name: string; rules: ScheduleRule[]; water?: PumpWater };
 
 /**
  * POST /api/boards/<boardId>/channels/2
@@ -15,6 +15,9 @@ type Body =
  *       { "type": "daily", "on": "06:00", "off": "06:30", "days": 127, "from": "2026-12-01" },
  *       { "type": "once",  "start": "2026-12-05T14:00:00", "end": "2026-12-05T16:00:00" },
  *       { "type": "cycle", "start": "2026-12-01T06:00:00", "every": 7200, "for": 600 } ] }
+ *   Pumps (firmware 2.2+) can add their own water-sensor settings:
+ *     "water": { "sensor": "tank", "low": 10, "high": 95, "start": 30, "maxRun": 60, "rest": 30,
+ *                "soil": true, "dry": 35, "wet": 60 }     (soil / dry / wet: firmware 2.3+)
  */
 export async function POST(req: Request, ctx: RouteContext<"/api/boards/[boardId]/channels/[id]">) {
   const r = await boardRoute(ctx.params);
@@ -42,17 +45,39 @@ export async function POST(req: Request, ctx: RouteContext<"/api/boards/[boardId
 
     if (body.action === "config") {
       if (!Array.isArray(body.rules)) return Response.json({ error: "rules must be a list" }, { status: 400 });
+      const ch = channelInfo(r.board, id);
+      const before = ch ? pumpWater(ch) : null;
+      let water: PumpWater | undefined;
+      if (body.water) {
+        if (!before) return Response.json({ error: "Flash firmware 2.2 or newer to set a water sensor per pump." }, { status: 400 });
+        const w = body.water;
+        const n = (v: unknown) => (typeof v === "number" ? v : Number(v));
+        water = { sensor: w.sensor, low: n(w.low), high: n(w.high), start: n(w.start), maxRun: n(w.maxRun), rest: n(w.rest) };
+        if (w.soil !== undefined) {
+          if (before.soil === undefined) return Response.json({ error: "Flash firmware 2.3 or newer to use the soil moisture sensor." }, { status: 400 });
+          Object.assign(water, { soil: w.soil === true, dry: n(w.dry), wet: n(w.wet) });
+        }
+      }
       const cfg = {
         mode: body.mode,
         name: cleanName(String(body.name ?? ""), id),
         rules: body.rules.map((r) => normalizeRule(r)),
+        ...(water ? { water } : {}),
       };
-      const err = validateConfig(cfg, id);
+      const err = validateConfig(cfg, ch?.kind ?? kindOf(id));
       if (err) return Response.json({ error: err }, { status: 400 });
       await sendChannelConfig(r.board, id, cfg);
-      const mode = cfg.mode === "manual" ? "manual" : cfg.mode === "level" ? "auto by tank level" : "schedule";
+      const mode = cfg.mode === "manual" ? "manual" : cfg.mode === "level" ? "auto by tank level" : cfg.mode === "moisture" ? "auto by soil moisture" : "schedule";
       const rules = cfg.mode === "schedule" ? `, ${cfg.rules.length} schedule rule${cfg.rules.length === 1 ? "" : "s"}` : "";
-      await logUser(r.session, r.board.boardId, "settings", "channel-config", `${cfg.name}: mode set to ${mode}${rules}`, { channelId: id, details: cfg });
+      const sensor = water && before && !sameWater(water, before)
+        ? water.sensor === "tank"
+          ? `water sensor on (won't run below ${water.low}%, stops at ${water.high}%${water.maxRun ? `, max run ${water.maxRun} min` : ""}), `
+          : `water sensor off${water.maxRun ? ` (max run ${water.maxRun} min)` : ""}, `
+        : "";
+      const soil = water?.soil !== undefined && before && (before.soil !== water.soil || before.dry !== water.dry || before.wet !== water.wet)
+        ? water.soil ? `soil sensor on (water at ${water.dry}% or drier, wet at ${water.wet}%), ` : "soil sensor off, "
+        : "";
+      await logUser(r.session, r.board.boardId, "settings", "channel-config", `${cfg.name}: ${sensor}${soil}mode set to ${mode}${rules}`, { channelId: id, details: cfg });
       return Response.json({ ok: true, config: cfg });
     }
 

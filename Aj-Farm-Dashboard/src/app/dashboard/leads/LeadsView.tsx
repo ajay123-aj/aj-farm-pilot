@@ -17,9 +17,8 @@ const fmt = (n: number) => n.toLocaleString("en-IN");
 
 export function LeadsView({ report: r }: { report: LeadsReport }) {
   return (
-    <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 px-3 py-5 sm:px-6 sm:py-8">
+    <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-center gap-3">
-        <Link href="/dashboard" className="rounded-lg px-2 py-1 text-sm font-medium text-mute transition hover:bg-surface-2 hover:text-ink">‹ Dashboard</Link>
         <h1 className="text-2xl font-semibold tracking-tight">Visitors &amp; leads</h1>
         <span className="text-sm text-mute">main page, sign-ups and contact requests · only you can see this</span>
         <nav aria-label="Range" className="ml-auto inline-flex rounded-xl border border-line bg-surface p-1">

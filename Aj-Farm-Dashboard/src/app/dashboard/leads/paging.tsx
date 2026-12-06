@@ -63,7 +63,7 @@ function pageList(page: number, pages: number): (number | "…")[] {
   return out;
 }
 
-const btn = "grid h-8 min-w-8 place-items-center rounded-lg px-2 text-sm font-medium tabular-nums transition disabled:pointer-events-none disabled:opacity-40";
+const btn = "grid h-10 min-w-10 place-items-center sm:h-8 sm:min-w-8 rounded-lg px-2 text-sm font-medium tabular-nums transition disabled:pointer-events-none disabled:opacity-40";
 
 /** "Showing 21–40 of 134" · rows per page · ‹ 1 2 [3] 4 … 7 › */
 export function Pager({ data, loading, goTo, setSize, unit }: {
@@ -73,12 +73,14 @@ export function Pager({ data, loading, goTo, setSize, unit }: {
   const from = data.total ? (data.page - 1) * data.size + 1 : 0;
   const to = Math.min(data.total, data.page * data.size);
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3 text-sm">
-      <p className="text-mute tabular-nums">
+    <div className="mt-3 flex flex-col gap-3 border-t border-line pt-3 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4 sm:gap-y-2">
+      {/* phone: count and rows on one line, pages centred under them; wider: all in one row */}
+      <div className="flex items-center justify-between gap-3 sm:contents">
+      <p className="min-w-0 text-mute tabular-nums">
         {data.total ? <>Showing <b className="font-medium text-ink">{from}–{to}</b> of <b className="font-medium text-ink">{data.total.toLocaleString("en-IN")}</b> {unit}{data.total === 1 ? "" : "s"}</> : `No ${unit}s`}
         {loading && <span className="ml-2" aria-live="polite">· loading…</span>}
       </p>
-      <label className="flex items-center gap-2 text-mute">
+      <label className="flex shrink-0 items-center gap-2 text-mute">
         Rows
         <select
           value={data.size}
@@ -88,7 +90,8 @@ export function Pager({ data, loading, goTo, setSize, unit }: {
           {SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
       </label>
-      <nav aria-label={`${unit} pages`} className="ml-auto flex items-center gap-1">
+      </div>
+      <nav aria-label={`${unit} pages`} className="flex items-center justify-center gap-1 sm:ml-auto">
         <button type="button" className={`${btn} hover:bg-surface-2`} disabled={data.page <= 1 || loading} onClick={() => goTo(data.page - 1)} aria-label="Previous page">‹</button>
         {pageList(data.page, pages).map((p, i) =>
           p === "…" ? (
@@ -112,10 +115,15 @@ export function Pager({ data, loading, goTo, setSize, unit }: {
   );
 }
 
-/** Scrollable table with the shared header style. */
+/** Phone version of a table: a plain list of cards (md and up show the <Table> instead). */
+export function MobileList({ loading, children }: { loading: boolean; children: ReactNode }) {
+  return <ul className={`divide-y divide-line transition-opacity md:hidden ${loading ? "opacity-50" : ""}`}>{children}</ul>;
+}
+
+/** Scrollable table with the shared header style (tablet and up; phones get a <MobileList>). */
 export function Table({ head, loading, children }: { head: ReactNode[]; loading: boolean; children: ReactNode }) {
   return (
-    <div className="-mx-1 overflow-x-auto px-1">
+    <div className="-mx-1 hidden overflow-x-auto px-1 md:block">
       <table className="w-full text-left text-[13px]">
         <thead>
           <tr className="border-b border-line text-mute">

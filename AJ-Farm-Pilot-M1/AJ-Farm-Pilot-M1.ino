@@ -1,15 +1,18 @@
 /*
- * AJ Farm Pilot - ESP32
+ * AJ Farm Pilot M1 - ESP32 (board model "m1", see BOARD_MODEL in src/config/Config.h)
  *
  *  GPIO 18          : LED ON when WiFi connected
  *  GPIO 19          : LED ON when MQTT connected
  *  GPIO 23/25/26/27 : relays - Light 1-4 (manual or scheduled from AJ Farm Dashboard)
- *  GPIO 16/17/32/33 : relays - Pump 1-4 (manual / schedule / auto by tank level). Each pump can
+ *  GPIO 16/17/32/33 : relays - Pump 1-4 (manual / schedule / auto by tank level / auto by soil
+ *                     moisture). Each pump can
  *                     follow the tank water sensor with its own limits (don't run below X %,
- *                     stop at Y %), plus max run time and the power-saving guard.
+ *                     stop at Y %), and the soil moisture sensor (skip watering wet soil),
+ *                     plus max run time and the power-saving guard.
  *  GPIO 34          : battery voltage (12 V through 100k/22k divider)
  *  GPIO 35          : ZMPT101B - mains (light) present or not
  *  GPIO 4 / 36      : JSN-SR04T tank level (Trig / Echo via 1k-2k divider)
+ *  GPIO 39          : capacitive soil moisture sensor (AOUT, sensor on 3.3 V, 100k to GND)
  *
  *  MQTT topics (base = aj-farm/<BOARD_ID>, see src/config/Config.h):
  *    <base>/status          board -> "online"/"offline"                    (retained, last will)
@@ -35,6 +38,7 @@
 #include "src/services/ChannelService.h"
 #include "src/services/GridService.h"
 #include "src/services/TankService.h"
+#include "src/services/SoilService.h"
 #include "src/services/AutomationService.h"
 #include "src/services/DeviceInfoService.h"
 #include "src/network/wifi/WiFiManager.h"
@@ -50,7 +54,8 @@ LedService mqttLed(PIN_LED_MQTT);
 BatteryService battery(PIN_BATTERY_ADC);
 GridService grid(PIN_GRID_ADC);
 TankService tank(PIN_TANK_TRIG, PIN_TANK_ECHO);
-AutomationService automation(battery, grid, tank);
+SoilService soil(PIN_SOIL_ADC);
+AutomationService automation(battery, grid, tank, soil);
 ChannelService channels;
 
 unsigned long lastInfoPublish = 0;
@@ -59,7 +64,7 @@ bool infoDue = false;             // something changed: send a details report so
 uint16_t stateDue = 0;            // bit n-1 set: ch/<n>/state could not be sent yet, retry
 unsigned long lastStateRetry = 0;
 unsigned long restartAt = 0;
-bool lastGrid = false, lastCharging = false, lastPs = false;   // millis() when a dashboard-requested reboot is due (0 = none)
+bool lastGrid = false, lastGridSensor = false, lastCharging = false, lastPs = false;   // millis() when a dashboard-requested reboot is due (0 = none)
 
 // A publish fails when the link is too slow (send buffer full) or down. The message is then kept
 // as "due" and sent again from loop(), so the dashboard never keeps a wrong ON/OFF.
@@ -78,7 +83,7 @@ void publishInfo() {
     mqtt.publish(MQTT_TOPIC_STATUS, "online", true);
     lastStatusPublish = millis();
   }
-  String json = DeviceInfoService::buildJson(mqtt, wifi, battery, channels, grid, tank, automation);
+  String json = DeviceInfoService::buildJson(mqtt, wifi, battery, channels, grid, tank, soil, automation);
   lastInfoPublish = millis();
   if (mqtt.publish(MQTT_TOPIC_INFO, json.c_str(), true)) {
     infoDue = false;
@@ -147,7 +152,7 @@ void handleMessage(const String& topic, const String& payload) {
 void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
-  LOG("MAIN", "%s v%s starting... board ID '%s'", DEVICE_NAME, FIRMWARE_VERSION, BOARD_ID);
+  LOG("MAIN", "%s (model %s) v%s starting... board ID '%s'", DEVICE_NAME, BOARD_MODEL, FIRMWARE_VERSION, BOARD_ID);
   LOG("MAIN", "Outputs: %s", RELAY_ATTACHED ? "RELAY boards (pin LOW = ON)" : "LED test, no relays (pin HIGH = ON) - set RELAY_ATTACHED true for relays");
 
   TimeService::setZone();  // before channels.begin(): saved date/time rules need the time zone
@@ -157,6 +162,7 @@ void setup() {
   battery.begin();
   grid.begin();
   tank.begin();
+  soil.begin();
   automation.begin();
   channels.setPolicy([](Channel& c, bool& want, String& block) { automation.apply(c, want, block); });
   channels.begin();
@@ -211,6 +217,7 @@ void loop() {
   battery.loop();        // GPIO 34, every 2 s
   grid.loop();           // GPIO 35, every 2 s
   tank.loop();           // GPIO 4/36, every 1 s
+  soil.loop();           // GPIO 39, every 1 s
   automation.loop();     // power saving on/off
   channels.loop();       // modes + safety blocks, every 1 s (works offline once the clock is set)
 
@@ -221,9 +228,9 @@ void loop() {
     if (wifi.takeScanJson(out))   mqtt.publish(MQTT_TOPIC_WIFI_NETWORKS, out.c_str());
     if (wifi.takeResultJson(out)) { mqtt.publish(MQTT_TOPIC_WIFI_RESULT, out.c_str()); publishInfo(); }
 
-    bool g = grid.present(), ch = automation.charging(), ps = automation.powerSaving();
-    bool flipped = g != lastGrid || ch != lastCharging || ps != lastPs;
-    lastGrid = g; lastCharging = ch; lastPs = ps;
+    bool g = grid.present(), gs = grid.sensor(), ch = automation.charging(), ps = automation.powerSaving();
+    bool flipped = g != lastGrid || gs != lastGridSensor || ch != lastCharging || ps != lastPs;
+    lastGrid = g; lastGridSensor = gs; lastCharging = ch; lastPs = ps;
     // ON/OFF messages that did not go out (latest state of each output)
     if (stateDue && millis() - lastStateRetry >= 500) {
       lastStateRetry = millis();

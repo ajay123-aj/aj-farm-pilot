@@ -7,6 +7,7 @@ import { LEADS_RANGES, leadsReport } from "@/lib/leads";
 import type { LeadsRange } from "@/lib/types";
 import { Banner } from "../ui";
 import { LeadsView } from "./LeadsView";
+import { PageHeader } from "../PageHeader";
 
 export const metadata: Metadata = { title: "Visitors & leads · AJ Farm" };
 
@@ -29,10 +30,14 @@ async function Leads({ searchParams }: { searchParams: PageProps<"/dashboard/lea
     console.error("[leads]", e.message);
     return null;
   });
-  if (report) return <LeadsView report={report} />;
   return (
-    <main className="mx-auto w-full max-w-5xl flex-1 px-3 py-8 sm:px-6">
-      <Banner tone="bad">Can&apos;t read visitor data. Run <code className="font-mono">npm run migrate</code>.</Banner>
-    </main>
+    <>
+      <PageHeader session={session} title="Visitors & leads" />
+      {report ? <LeadsView report={report} /> : (
+        <main className="mx-auto w-full max-w-7xl flex-1 px-3 py-8 sm:px-6">
+          <Banner tone="bad">Can&apos;t read visitor data. Run <code className="font-mono">npm run migrate</code>.</Banner>
+        </main>
+      )}
+    </>
   );
 }

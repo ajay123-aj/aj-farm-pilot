@@ -11,6 +11,8 @@ import { listActivity } from "@/lib/activity";
 import type { ActivityItem, BoardSummary } from "@/lib/types";
 import { ROLE_LABEL } from "@/lib/user-rules.mjs";
 import { Card, CardHead, Dot, Empty, Pill, type Tone } from "../../ui";
+import { PageHeader } from "../../PageHeader";
+import { Stamp } from "../../../clock";
 
 export const metadata: Metadata = { title: "User details · AJ Farm" };
 
@@ -46,9 +48,14 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
   ]);
 
   return (
-    <main className="mx-auto w-full max-w-5xl flex-1 space-y-6 px-3 py-5 sm:px-6 sm:py-8">
+    <>
+    <PageHeader
+      session={session}
+      title={u.fullName || u.username}
+      parents={[{ label: session.role === "master" ? "Users & clients" : "Clients", href: "/dashboard/users" }]}
+    />
+    <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-center gap-3">
-        <Link href="/dashboard/users" className="rounded-lg px-2 py-1 text-sm font-medium text-mute transition hover:bg-surface-2 hover:text-ink">‹ Users</Link>
         <span className="grid h-10 w-10 place-items-center rounded-full bg-leaf/20 font-semibold uppercase text-brand">{u.username.slice(0, 1)}</span>
         <h1 className="text-2xl font-semibold tracking-tight">{u.fullName || u.username}</h1>
         <Pill tone="idle">{ROLE_LABEL[u.role]}</Pill>
@@ -64,8 +71,8 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
             ["Email", u.email ?? "—"],
             ["Mobile", u.mobile],
             ["Role", ROLE_LABEL[u.role]],
-            ["Joined", `${u.createdAt}${u.createdBy ? ` (added by ${u.createdBy})` : u.role === "client" ? " (signed up)" : ""}`],
-            ["Last login", u.lastLoginAt ?? "Never"],
+            ["Joined", <><Stamp value={u.createdAt} />{u.createdBy ? ` (added by ${u.createdBy})` : u.role === "client" ? " (signed up)" : ""}</>],
+            ["Last login", <Stamp key="last-login" value={u.lastLoginAt} fallback="Never" />],
             ["Boards", String(boards.length)],
           ]} />
         </Card>
@@ -79,7 +86,7 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
               ["Source", u.signupSource ?? (u.createdBy ? "Added by an admin" : "—")],
               ["Referrer", u.signupReferrer ?? "—"],
               ["Sign-up IP", u.signupIp ?? "—"],
-              ["First visit", u.firstVisitAt ?? "—"],
+              ["First visit", <Stamp key="first-visit" value={u.firstVisitAt} />],
               ["Main-page visits", String(u.visitCount)],
             ]} />
           )}
@@ -133,7 +140,7 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
               <tbody className="divide-y divide-line">
                 {u.visits.map((v, i) => (
                   <tr key={i}>
-                    <td className="py-1.5 pr-3 whitespace-nowrap tabular-nums">{v.at}</td>
+                    <td className="py-1.5 pr-3 whitespace-nowrap tabular-nums"><Stamp value={v.at} /></td>
                     <td className="px-2 font-mono">{v.path}</td>
                     <td className="px-2">{v.source}</td>
                     <td className="px-2 whitespace-nowrap">{[v.device, v.browser, v.os].filter(Boolean).join(" · ")}</td>
@@ -146,6 +153,7 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
         </Card>
       )}
     </main>
+    </>
   );
 }
 
@@ -168,7 +176,7 @@ function ActivityList({ items, empty }: { items: ActivityItem[]; empty: string }
     <ul className="divide-y divide-line">
       {items.map((i) => (
         <li key={i.id} className="flex gap-3 py-2">
-          <span className="w-28 shrink-0 font-mono text-xs tabular-nums text-mute">{i.at.slice(5, 16)}</span>
+          <span className="w-32 shrink-0 font-mono text-xs tabular-nums text-mute"><Stamp value={i.at} date="short" /></span>
           <span className="pt-1.5"><Dot tone={levelTone[i.level]} /></span>
           <span className="min-w-0 flex-1 text-sm">{i.message}{i.boardId && <span className="text-xs text-mute"> · {i.boardId}</span>}</span>
         </li>

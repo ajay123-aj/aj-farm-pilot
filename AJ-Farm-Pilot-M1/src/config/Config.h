@@ -1,8 +1,12 @@
 #pragma once
 
 // ================== Device ==================
-#define FIRMWARE_VERSION       "2.2.0"
-#define DEVICE_NAME            "AJ Farm Pilot"
+// Board model: this folder is the firmware for model M1 (ESP32, 4 lights + 4 pumps, tank / mains /
+// battery sensors). A future M2 gets its own folder (AJ-Farm-Pilot-M2). Pick the same model when
+// adding the board on the dashboard; the board reports it in its info message.
+#define BOARD_MODEL            "m1"
+#define FIRMWARE_VERSION       "2.3.0"
+#define DEVICE_NAME            "AJ Farm Pilot M1"
 
 // ================== Board ID ==================
 // Every board needs its own ID. Add the board on the dashboard first (Boards page): it gives you the
@@ -64,6 +68,8 @@
 //  5-8 : water pumps       (relay module B, 4 ch)        "Pump 1".."Pump 4"
 // Each pump can use the tank water sensor, with its own settings (dashboard: pump settings ->
 // Water sensor): don't run below X %, stop at Y %, "auto by level" start %, max run time.
+// Each pump can also use the soil moisture sensor: skip watering while the soil is wet, or
+// "auto by moisture" (water when soil <= dry %, stop at >= wet %).
 #define CHANNEL_COUNT          8
 #define CHANNEL_PINS           { 23, 25, 26, 27, 16, 17, 32, 33 }
 #define CHANNEL_KINDS          "LLLLPPPP"       // one letter per output: L = light, P = pump
@@ -91,6 +97,8 @@
 #define PIN_GRID_ADC           35       // ZMPT101B OUT (module powered from 3.3 V)
 #define PIN_TANK_TRIG          4        // JSN-SR04T Trig
 #define PIN_TANK_ECHO          36       // JSN-SR04T Echo through 1k / 2k divider (5 V -> 3.3 V)
+#define PIN_SOIL_ADC           39       // capacitive soil moisture sensor AOUT (sensor powered from 3.3 V),
+                                        // + 100k from GPIO 39 to GND so "no sensor" reads 0 V
 
 // ================== Battery (12 V lead-acid through voltage divider) ==================
 //   Battery + (after fuse) ── R1 100k ──┬── GPIO 34
@@ -111,11 +119,37 @@
 #define GRID_PRESENT_MV        60.0f    // ZMPT output above this (mV RMS) = mains present
 #define GRID_VOLTS_PER_MV      0.33f    // calibration: mains V / ZMPT mV RMS. Measure mains with a multimeter,
                                         // read rmsMv on the dashboard, set this = volts / rmsMv
+// Sensor-attached check. GPIO 35 has no internal pull resistor, so with no ZMPT101B it floats and
+// picks up noise that looks like AC. A real module (powered from 3.3 V) sits at a ~1.65 V DC bias and
+// a real mains wave crosses that bias ~4 times in the 40 ms sample (50 Hz). Anything else = no sensor.
+// For a rock-solid "no sensor" reading add a 100k resistor from GPIO 35 to GND (doesn't affect the module).
+#define GRID_BIAS_MIN_MV       1000     // module DC bias must be inside this window...
+#define GRID_BIAS_MAX_MV       2300     // ...or the board reports "no sensor"
 
 // ================== Tank level (JSN-SR04T) ==================
 #define TANK_SAMPLE_MS         1000UL   // one ping per second, median of the last 5
 #define TANK_MIN_CM            20       // sensor blind zone - closer readings are rejected
 #define TANK_MAX_CM            600
+// Sensor-attached check. GPIO 36 has no internal pull resistor, so with no sensor it floats and noise
+// looks like echoes. A ping only counts if Echo is LOW before the trigger and rises within
+// TANK_ECHO_START_US after it; a reading only counts if 3 of the last 5 pings agree within
+// TANK_AGREE_CM. The 1k/2k Echo divider also pulls the pin to GND, so keep it on the board.
+#define TANK_ECHO_START_US     6000UL   // JSN-SR04T raises Echo ~1-2 ms after the trigger
+#define TANK_AGREE_CM          8        // pings this close to the median agree (water ripples)
+
+// ================== Soil moisture (capacitive sensor v1.2 / v2.0) ==================
+// Power the sensor from 3.3 V (at 5 V its output can go above what the ESP32 pin can read).
+// Calibrate on the dashboard (Water settings -> Soil moisture): dry mV = sensor in dry soil or air,
+// wet mV = sensor in water. These are only the defaults.
+#define SOIL_SAMPLE_MS         1000UL   // read the soil sensor every second
+#define SOIL_DRY_MV            2600     // default: reading in dry soil / air   (= 0 %)
+#define SOIL_WET_MV            1200     // default: reading in water            (= 100 %)
+#define SOIL_MIN_MV            150      // below this = no sensor (100k pull-down to GND reads ~0)
+#define SOIL_MAX_MV            3100     // above this = not a valid reading
+#define SOIL_NOISE_MV          250      // readings in one sample spread more than this = floating pin
+#define SOIL_PUMP_DRY          35       // % - default for a pump: "auto by moisture" starts at or below
+#define SOIL_PUMP_WET          60       // % - default for a pump: stops / skips watering at or above
+#define SOIL_HYST              5        // % - schedule skipped as wet resumes once soil is this much below wet %
 
 // ================== Automation defaults (all changeable from the dashboard) ==================
 // The fill / dry-run / max-run values are the defaults for each pump's own water-sensor settings.

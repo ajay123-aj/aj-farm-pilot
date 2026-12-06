@@ -1,16 +1,69 @@
 // Shared by the API route (server) and the dashboard (browser). Must match the firmware (Config.h, ChannelService).
-import type { AutomationInput, AutomationSettings, ChannelBlock, ChannelKind, ChannelMode, ScheduleRule } from "./types";
+import { fmtHM, fmtStamp } from "./time-format";
+import type { AutomationInput, AutomationSettings, Channel, ChannelBlock, ChannelKind, ChannelMode, DeviceInfo, PumpWater, ScheduleRule } from "./types";
 
-export const CHANNEL_COUNT = 6;
-export const DRIP_ID = 5;
-export const FILL_ID = 6;
+export const CHANNEL_COUNT = 8;
+/** Kind per output, same as CHANNEL_KINDS in Config.h (lights 1-4, pumps 5-8). Boards report the real one. */
+const DEFAULT_KINDS: ChannelKind[] = ["light", "light", "light", "light", "pump", "pump", "pump", "pump"];
 
 export function kindOf(id: number): ChannelKind {
-  return id === DRIP_ID ? "drip" : id === FILL_ID ? "fill" : "light";
+  return DEFAULT_KINDS[id - 1] ?? "light";
 }
 
+export const isPump = (c: Pick<Channel, "id" | "kind">) => (c.kind ?? kindOf(c.id)) !== "light";
+
+/** Short type text: "Light", "Pump", "Pump · tank sensor", "Pump · soil sensor" (old boards: "Drip pump" / "Tank fill"). */
+export function kindLabel(k: ChannelKind, sensor?: string, soil?: boolean): string {
+  if (k === "light") return "Light";
+  if (k === "drip") return "Drip pump";
+  if (k === "fill") return "Tank fill";
+  const tank = sensor === "tank";
+  return tank && soil ? "Pump · tank + soil" : tank ? "Pump · tank sensor" : soil ? "Pump · soil sensor" : "Pump";
+}
+
+/** The pump's own water settings, if the board reports them (firmware 2.2+). */
+export function pumpWater(c: Channel): PumpWater | null {
+  if (c.sensor === undefined || c.low === undefined || c.high === undefined || c.start === undefined || c.maxRun === undefined || c.rest === undefined) return null;
+  const w: PumpWater = { sensor: c.sensor, low: c.low, high: c.high, start: c.start, maxRun: c.maxRun, rest: c.rest };
+  // Soil moisture settings: firmware 2.3+ only
+  if (c.soil !== undefined && c.dry !== undefined && c.wet !== undefined) Object.assign(w, { soil: c.soil, dry: c.dry, wet: c.wet });
+  return w;
+}
+
+/** Soil moisture %, or null when the board has no reading (or no soil sensor support). */
+export function soilPct(info: DeviceInfo | null | undefined): number | null {
+  const s = info?.soil;
+  return s?.ok && s.percent >= 0 ? s.percent : null;
+}
+
+/** Does any pump follow the soil moisture sensor? */
+export const soilUsed = (info: DeviceInfo | null | undefined) => (info?.channels ?? []).some((c) => c.soil);
+
+/** Lowest "won't run below" % of the pumps using the tank sensor (old boards: the shared dry-run %). */
+export function dryRunLevel(info: DeviceInfo | null | undefined): number | undefined {
+  if (info?.automation?.drip) return info.automation.drip.dryRun;
+  const lows = (info?.channels ?? []).filter((c) => c.sensor === "tank" && c.low).map((c) => c.low!);
+  return lows.length ? Math.min(...lows) : undefined;
+}
+
+/** Mains reading, or undefined when there is none: older firmware without it, or no ZMPT101B attached. */
+export function mainsGrid(info: DeviceInfo | null | undefined): NonNullable<DeviceInfo["grid"]> | undefined {
+  return info?.grid && info.grid.sensor !== false ? info.grid : undefined;
+}
+
+/** Board says no mains sensor is attached (firmware 2.2.1+). */
+export const noMainsSensor = (info: DeviceInfo | null | undefined) => info?.grid?.sensor === false;
+
+/** Does any pump follow the tank sensor? (a missing tank reading only matters then) */
+export const tankUsed = (info: DeviceInfo | null | undefined) =>
+  !!info?.automation?.fill || (info?.channels ?? []).some((c) => c.sensor === "tank");
+
+/** Same as the firmware: lights and pumps numbered separately ("Light 1".., "Pump 1"..), by factory kind. */
 export function defaultName(id: number): string {
-  return id === DRIP_ID ? "Drip pump" : id === FILL_ID ? "Tank fill pump" : `Light ${id}`;
+  const light = kindOf(id) === "light";
+  let n = 0;
+  for (let i = 1; i <= id; i++) if ((kindOf(i) === "light") === light) n++;
+  return `${light ? "Light" : "Pump"} ${n}`;
 }
 
 /** Short reason shown on a pump the board is holding off. */
@@ -21,6 +74,8 @@ export function blockLabel(b: ChannelBlock | undefined): string {
     case "tank-full": return "Tank full";
     case "rest": return "Resting after max run time";
     case "no-sensor": return "No tank reading";
+    case "soil-wet": return "Soil is wet: watering skipped";
+    case "no-soil-sensor": return "No soil moisture reading";
     default: return "";
   }
 }
@@ -126,7 +181,29 @@ export const sameRules = (a: ScheduleRule[], b: ScheduleRule[]) =>
 
 /* ---------------- validation ---------------- */
 
-export type ChannelConfigInput = { mode: ChannelMode; name: string; rules: ScheduleRule[] };
+/** water = the pump's own sensor settings (firmware 2.2+ pumps only; older firmware rejects the keys). */
+export type ChannelConfigInput = { mode: ChannelMode; name: string; rules: ScheduleRule[]; water?: PumpWater };
+
+export const sameWater = (a: PumpWater, b: PumpWater) =>
+  ([...new Set([...Object.keys(a), ...Object.keys(b)])] as (keyof PumpWater)[]).every((k) => a[k] === b[k]);
+
+/** Same limits as the firmware (ChannelService::parseConfig / configure). */
+export function waterError(w: PumpWater): string | null {
+  const int = (v: unknown, lo: number, hi: number) => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
+  if (w.sensor !== "none" && w.sensor !== "tank") return "Pick a water sensor or None.";
+  if (!int(w.low, 0, 99)) return "\"Don't run below\" must be 0-99%.";
+  if (!int(w.high, 1, 100)) return "\"Stop at\" must be 1-100%.";
+  if (!int(w.start, 0, 99)) return "\"Start at\" must be 0-99%.";
+  if (!int(w.maxRun, 0, 1440) || !int(w.rest, 0, 1440)) return "Minutes must be 0-1440.";
+  if (w.sensor === "tank" && w.low >= w.high) return "\"Don't run below\" must be lower than \"Stop at\".";
+  if (w.soil !== undefined) {
+    if (typeof w.soil !== "boolean") return "Soil sensor must be on or off.";
+    if (!int(w.dry, 0, 99)) return "\"Water when soil is at or below\" must be 0-99%.";
+    if (!int(w.wet, 1, 100)) return "\"Wet enough at\" must be 1-100%.";
+    if (w.soil && w.dry! >= w.wet!) return "Dry % must be lower than the wet %.";
+  }
+  return null;
+}
 
 function ruleError(r: ScheduleRule): string | null {
   switch (r.type) {
@@ -161,10 +238,18 @@ function ruleError(r: ScheduleRule): string | null {
   }
 }
 
-/** Returns an error message, or null if the config is valid. */
-export function validateConfig(c: ChannelConfigInput, id?: number): string | null {
-  if (c.mode !== "manual" && c.mode !== "schedule" && c.mode !== "level") return "Mode must be manual, schedule or level.";
-  if (c.mode === "level" && id !== undefined && id !== FILL_ID) return "Level mode is only for the tank-fill pump.";
+/** Returns an error message, or null if the config is valid. `current` = the kind the board reports now. */
+export function validateConfig(c: ChannelConfigInput, current?: ChannelKind): string | null {
+  if (c.mode !== "manual" && c.mode !== "schedule" && c.mode !== "level" && c.mode !== "moisture") return "Mode must be manual, schedule, level or moisture.";
+  if (c.mode === "moisture" && !c.water?.soil) return "Auto by moisture needs the soil sensor.";
+  if (c.water) {
+    const e = waterError(c.water);
+    if (e) return e;
+    if (c.mode === "level" && c.water.sensor !== "tank") return "Auto by level needs the water sensor.";
+    if (c.mode === "level" && c.water.start >= c.water.high) return "\"Start at\" must be lower than \"Stop at\".";
+  } else if (c.mode === "level" && current !== undefined && current !== "fill") {
+    return "Auto by level needs the water sensor.";
+  }
   if (!Array.isArray(c.rules)) return "Schedule is missing.";
   if (c.rules.length > MAX_RULES) return `At most ${MAX_RULES} rules per slot.`;
   for (const [i, r] of c.rules.entries()) {
@@ -181,13 +266,16 @@ export function automationInput(a: AutomationSettings): AutomationInput {
   return {
     ps: a.powerSaving.enabled, psLimit: a.powerSaving.limit, psResume: a.powerSaving.resume,
     tankEmpty: a.tank.emptyCm, tankFull: a.tank.fullCm, tankL: a.tank.litres,
-    fillStart: a.fill.start, fillStop: a.fill.stop, dryRun: a.drip.dryRun,
-    fillMax: a.fill.maxMin, fillRest: a.fill.restMin, bypass: !!a.bypass,
+    // Shared fill / drip values exist on firmware 2.1 and older only; 2.2+ ignores them (per pump now)
+    fillStart: a.fill?.start ?? 30, fillStop: a.fill?.stop ?? 95, dryRun: a.drip?.dryRun ?? 10,
+    fillMax: a.fill?.maxMin ?? 60, fillRest: a.fill?.restMin ?? 30, bypass: !!a.bypass,
+    // Soil calibration: firmware 2.3+ only (older firmware rejects the keys)
+    ...(a.soil ? { soilDryMv: a.soil.dryMv, soilWetMv: a.soil.wetMv } : {}),
   };
 }
 
 export const sameAutomation = (a: AutomationInput, b: AutomationInput) =>
-  (Object.keys(a) as (keyof AutomationInput)[]).every((k) => a[k] === b[k]);
+  ([...new Set([...Object.keys(a), ...Object.keys(b)])] as (keyof AutomationInput)[]).every((k) => a[k] === b[k]);
 
 /** Same limits as the firmware (AutomationService::parse). */
 export function validateAutomation(a: AutomationInput): string | null {
@@ -207,6 +295,12 @@ export function validateAutomation(a: AutomationInput): string | null {
   if (a.psResume < a.psLimit) return "Resume % must be at or above the power-saving limit.";
   if (a.fillStart >= a.fillStop) return "Fill start % must be below fill stop %.";
   if (a.tankFull >= a.tankEmpty) return "Full-line distance must be smaller than the empty (bottom) distance.";
+  if (a.soilDryMv !== undefined || a.soilWetMv !== undefined) {
+    for (const k of ["soilDryMv", "soilWetMv"] as const) {
+      if (!int(a[k]) || a[k]! < 0 || a[k]! > 3300) return "Soil sensor readings must be 0-3300 mV.";
+    }
+    if (Math.abs(a.soilDryMv! - a.soilWetMv!) < 200) return "Dry and wet soil readings must be at least 200 mV apart.";
+  }
   return null;
 }
 
@@ -290,16 +384,16 @@ export function nextChange(rules: ScheduleRule[], now: Date): { on: boolean; at:
   return null;
 }
 
-/** One-line summary of a rule, e.g. "Every 2 hours, on for 10 minutes". */
-export function describeRule(r: ScheduleRule): string {
+/** One-line summary of a rule, e.g. "Every 2 hours, on for 10 minutes". h12 = 12-hour clock (AM / PM). */
+export function describeRule(r: ScheduleRule, h12 = false): string {
   switch (r.type) {
     case "daily": {
       const range = r.from || r.to ? ` (${r.from ?? "…"} to ${r.to ?? "…"})` : "";
-      return `${daysLabel(r.days)} ${r.on}–${r.off}${toMin(r.off) < toMin(r.on) ? " (overnight)" : ""}${range}`;
+      return `${daysLabel(r.days)} ${fmtHM(r.on, h12)}–${fmtHM(r.off, h12)}${toMin(r.off) < toMin(r.on) ? " (overnight)" : ""}${range}`;
     }
     case "once":
-      return `Once: ${r.start.replace("T", " ").slice(0, 16)} → ${r.end.replace("T", " ").slice(0, 16)}`;
+      return `Once: ${fmtStamp(r.start, h12)} → ${fmtStamp(r.end, h12)}`;
     case "cycle":
-      return `Every ${humanSeconds(r.every)}, on for ${humanSeconds(r.for)}${r.until ? ` until ${r.until.replace("T", " ").slice(0, 16)}` : ""}`;
+      return `Every ${humanSeconds(r.every)}, on for ${humanSeconds(r.for)}${r.until ? ` until ${fmtStamp(r.until, h12)}` : ""}`;
   }
 }

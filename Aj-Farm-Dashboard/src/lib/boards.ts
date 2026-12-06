@@ -4,6 +4,8 @@ import { db } from "./db";
 import { open, seal } from "./secret-box";
 import { boardFieldsError, boardIdError, topicBase } from "./board-rules.mjs";
 import { UserError, isStaff } from "./users";
+import { checkModel } from "./board-models";
+import { firmwareFolder } from "./model-rules.mjs";
 import type { BoardView, Role } from "./types";
 
 type Row = RowDataPacket & {
@@ -16,6 +18,9 @@ type Row = RowDataPacket & {
   mqtt_password_enc: string | null;
   owner_id: number | null;
   owner_name: string | null;
+  model_id: number | null;
+  model_code: string | null;
+  model_name: string | null;
   created_at: string;
 };
 
@@ -33,6 +38,9 @@ const toView = (r: Row): BoardView => ({
   createdAt: r.created_at,
   ownerId: r.owner_id,
   ownerName: r.owner_name,
+  modelId: r.model_id,
+  modelCode: r.model_code,
+  modelName: r.model_name,
 });
 
 function toConn(r: Row): BoardConn {
@@ -47,7 +55,8 @@ function toConn(r: Row): BoardConn {
   return { ...toView(r), mqttPassword };
 }
 
-const SELECT = "SELECT b.*, u.username AS owner_name FROM boards b LEFT JOIN users u ON u.id = b.owner_id";
+const SELECT = `SELECT b.*, u.username AS owner_name, m.code AS model_code, m.name AS model_name
+  FROM boards b LEFT JOIN users u ON u.id = b.owner_id LEFT JOIN board_models m ON m.id = b.model_id`;
 
 /** Who is asking: staff (super admin, sub-admin) see every board, a client only their own. */
 export type Viewer = { uid: number; role: Role };
@@ -101,6 +110,8 @@ export type BoardInput = {
   mqttPassword?: string | null;
   /** Staff only: the client who owns it (null = nobody, undefined = keep). */
   ownerId?: number | null;
+  /** board_models.id. Required when adding; undefined = keep (edit). */
+  modelId?: number;
 };
 
 function clean(b: BoardInput) {
@@ -123,10 +134,11 @@ export async function createBoard(input: BoardInput, by: Viewer): Promise<BoardV
   if (idErr) throw new UserError(idErr);
   const f = clean(input);
   const owner = isStaff(by.role) ? await checkOwner(input.ownerId) : by.uid;
+  const model = await checkModel(input.modelId);
   try {
     const [res] = await db().query<ResultSetHeader>(
-      "INSERT INTO boards (board_id, name, owner_id, mqtt_host, mqtt_port, mqtt_username, mqtt_password_enc) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [boardId, f.name, owner, f.host, f.port, f.username, f.password ? seal(f.password) : null],
+      "INSERT INTO boards (board_id, name, model_id, owner_id, mqtt_host, mqtt_port, mqtt_username, mqtt_password_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      [boardId, f.name, model, owner, f.host, f.port, f.username, f.password ? seal(f.password) : null],
     );
     return await viewById(res.insertId);
   } catch (e) {
@@ -150,6 +162,7 @@ export async function updateBoard(boardId: string, input: BoardInput, by: Viewer
   const args: unknown[] = [f.name, f.host, f.port, f.username];
   if (input.mqttPassword === null) sets.push("mqtt_password_enc = NULL");
   else if (f.password) { sets.push("mqtt_password_enc = ?"); args.push(seal(f.password)); }
+  if (input.modelId !== undefined) { sets.push("model_id = ?"); args.push(await checkModel(input.modelId, b.modelId)); }
   if (isStaff(by.role) && input.ownerId !== undefined) { sets.push("owner_id = ?"); args.push(await checkOwner(input.ownerId)); }
 
   await db().query(`UPDATE boards SET ${sets.join(", ")} WHERE id = ?`, [...args, b.id]);
@@ -172,10 +185,13 @@ export async function listClients(): Promise<{ id: number; username: string; ful
 
 const cstr = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
-/** The lines to paste into AJ-Farm-Pilot/src/config/Config.h before flashing this board. */
+/** Firmware folder for this board's model ("AJ-Farm-Pilot-M1"). */
+export const boardFolder = (b: Pick<BoardView, "modelCode">) => firmwareFolder(b.modelCode ?? "m1");
+
+/** The lines to paste into <model firmware folder>/src/config/Config.h before flashing this board. */
 export function configHSnippet(b: BoardConn): string {
   return [
-    `// ---- ${b.name} ----`,
+    `// ---- ${b.name} · model ${b.modelName ?? "M1"} → ${boardFolder(b)}/src/config/Config.h ----`,
     `#define BOARD_ID               ${cstr(b.boardId)}`,
     ``,
     `#define MQTT_BROKER            ${cstr(b.mqttHost)}`,

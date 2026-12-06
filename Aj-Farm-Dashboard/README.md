@@ -61,7 +61,7 @@ Each ESP32 has a **board ID** and its own MQTT broker login. Topics are `aj-farm
 
 1. Sign in → **Manage boards** (clients: **My boards**) → **+ Add board**. The dashboard suggests an ID
    (e.g. `farm-7k2q`, editable). Enter a name and the board's MQTT broker, port, username and password.
-2. Click **Config.h** and copy the lines into `AJ-Farm-Pilot/src/config/Config.h`
+2. Click **Config.h** and copy the lines into `AJ-Farm-Pilot-M1/src/config/Config.h` (the firmware folder of the board's model)
    (`BOARD_ID`, `MQTT_BROKER`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`), then flash the board.
 3. The board shows **Online**. Open it from `/dashboard` or the board picker in the header.
 

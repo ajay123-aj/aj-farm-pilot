@@ -4,6 +4,7 @@
 #include "BatteryService.h"
 #include "GridService.h"
 #include "TankService.h"
+#include "SoilService.h"
 
 /*
  * Pump safety + automation, applied on top of each output's manual / schedule / level mode.
@@ -15,13 +16,16 @@
  *   sensor=tank : blocked below `low` % (dry-run guard, 0 = off) and at or above `high` %
  *                 (overflow guard, 100 = off). Level mode: on at <= `start` %, off at >= `high` %.
  *   maxRun      : after maxRun minutes ON the pump rests `rest` minutes (any sensor setting).
+ *   soil=1      : schedule mode skips watering while soil moisture >= `wet` % (resumes SOIL_HYST %
+ *                 below it). Moisture mode: on at <= `dry` %, off at >= `wet` %. Manual: not affected.
+ *                 No soil reading: schedule runs as normal, moisture mode stays off.
  *
  *  Sensor bypass: bypass=1 skips the tank-level and battery guards above, so the pumps simply
  *                 follow their schedule / manual switch. The max-run rest still applies,
- *                 and level mode still needs the tank sensor.
+ *                 level mode still needs the tank sensor and moisture mode the soil sensor.
  *
  *  Config payload (MQTT <base>/auto/config), ';' separated, any subset:
- *    ps=1;psLimit=30;psResume=35;tankEmpty=150;tankFull=30;tankL=1000;bypass=0
+ *    ps=1;psLimit=30;psResume=35;tankEmpty=150;tankFull=30;tankL=1000;bypass=0;soilDryMv=2600;soilWetMv=1200
  *  (fillStart / fillStop / dryRun / fillMax / fillRest of firmware 2.1 are accepted and ignored:
  *   those limits are per pump now.)  Saved in flash.
  */
@@ -33,11 +37,13 @@ struct AutoSettings {
   uint16_t tankFullCm = AUTO_TANK_FULL_CM;
   uint32_t tankLitres = AUTO_TANK_LITRES;
   bool bypass = false;               // ignore tank-level and battery guards for the pumps
+  uint16_t soilDryMv = SOIL_DRY_MV;   // soil sensor reading = 0 % (dry)
+  uint16_t soilWetMv = SOIL_WET_MV;   // soil sensor reading = 100 % (wet)
 };
 
 class AutomationService {
 public:
-  AutomationService(BatteryService& b, GridService& g, TankService& t) : _bat(b), _grid(g), _tank(t) {}
+  AutomationService(BatteryService& b, GridService& g, TankService& t, SoilService& s) : _bat(b), _grid(g), _tank(t), _soil(s) {}
 
   void begin();
   void loop();                                         // updates the power-saving state
@@ -60,6 +66,7 @@ private:
   BatteryService& _bat;
   GridService& _grid;
   TankService& _tank;
+  SoilService& _soil;
   AutoSettings _s;
   bool _psActive = false;
 };

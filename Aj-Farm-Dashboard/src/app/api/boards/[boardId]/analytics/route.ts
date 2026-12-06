@@ -5,7 +5,7 @@ import type { ReportRange } from "@/lib/types";
 
 /**
  * GET /api/boards/<boardId>/analytics?range=24h|7d|30d
- * Run time of each light / pump, tank and battery over time, power cuts, board uptime.
+ * Run time of each light / pump, tank, soil moisture and battery over time, power cuts, board uptime.
  */
 export async function GET(req: Request, ctx: RouteContext<"/api/boards/[boardId]/analytics">) {
   const r = await boardRoute(ctx.params);

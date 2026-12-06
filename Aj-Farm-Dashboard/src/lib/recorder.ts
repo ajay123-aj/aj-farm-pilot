@@ -4,14 +4,14 @@ import { db } from "./db";
 import { env } from "./env";
 import { logActivity, type ActivityEntry } from "./activity";
 import { farmStamp, spoken, wallMs, wallStamp } from "./farm-time";
-import { blockLabel, kindOf } from "./channels";
+import { blockLabel, dryRunLevel, kindOf, mainsGrid, soilPct, soilUsed } from "./channels";
 import type { Channel, DeviceInfo, WifiResult } from "./types";
 
 /**
  * Turns one board's live MQTT reports into history (migrations/003_create_activity.sql):
  *   activity_log     every change: output on/off, mains cut, battery low, board offline / restarted ...
  *   activity_periods spans of time: output ON, mains off, board offline, power saving
- *   board_readings   tank / battery / mains / WiFi every READING_EVERY_MIN minutes
+ *   board_readings   tank / soil / battery / mains / WiFi every READING_EVERY_MIN minutes
  *
  * It runs inside the dashboard server, one per board hub (src/lib/mqtt.ts), started for every
  * board when the server starts (src/instrumentation.ts). Nothing is recorded while the server is down.
@@ -42,7 +42,8 @@ const FLAP_WINDOW_MS = 10 * 60_000;
 type PeriodKind = "output" | "grid-off" | "offline" | "power-saving";
 const pkey = (kind: PeriodKind, ch?: number) => (ch ? `${kind}:${ch}` : kind);
 
-const modeLabel = (c: Channel) => (c.mode === "manual" ? "manual" : c.mode === "level" ? "auto by tank level" : "schedule");
+const modeLabel = (c: Channel) =>
+  c.mode === "manual" ? "manual" : c.mode === "level" ? "auto by tank level" : c.mode === "moisture" ? "auto by soil moisture" : "schedule";
 
 export function attachRecorder(boardId: string, events: RecorderEvents, brokerUp: () => boolean): void {
   let queue: Promise<unknown> = Promise.resolve();
@@ -115,7 +116,7 @@ export function attachRecorder(boardId: string, events: RecorderEvents, brokerUp
     for (const r of rows) {
       const still =
         r.kind === "output" ? r.channel_id !== null && onNow.has(r.channel_id) :
-        r.kind === "grid-off" ? info.grid?.present === false :
+        r.kind === "grid-off" ? mainsGrid(info)?.present === false :
         r.kind === "power-saving" ? !!info.automation?.powerSaving.active :
         false; // "offline": the board is talking again
       if (still) {
@@ -138,7 +139,8 @@ export function attachRecorder(boardId: string, events: RecorderEvents, brokerUp
     for (const c of info.channels ?? []) {
       if (c.state === "ON" && !flaps.get(c.id)?.sum) openPeriod("output", farmStamp(nowMs - (c.onSec ?? 0) * 1000), c.id, c.name);
     }
-    if (info.grid && !info.grid.present) openPeriod("grid-off", farmStamp(nowMs));
+    const g = mainsGrid(info);
+    if (g && !g.present) openPeriod("grid-off", farmStamp(nowMs));
     if (info.automation?.powerSaving.active) openPeriod("power-saving", farmStamp(nowMs));
   }
 
@@ -239,7 +241,7 @@ export function attachRecorder(boardId: string, events: RecorderEvents, brokerUp
       run(() => reconcile(info, nowMs).then(() => openCurrent(info, nowMs)));
       prev = info;
       lastLiveAt = nowMs;
-      tankLowArmed = !(info.tank?.ok && info.tank.percent >= 0 && info.tank.percent <= (info.automation?.drip.dryRun ?? -1));
+      tankLowArmed = !(info.tank?.ok && info.tank.percent >= 0 && info.tank.percent <= (dryRunLevel(info) ?? -1));
       sample(info, nowMs);
       return;
     }
@@ -286,7 +288,7 @@ export function attachRecorder(boardId: string, events: RecorderEvents, brokerUp
           log({ category: "output", type: "off", channelId: c.id, message: `${c.name} turned OFF${ran}${why}`, details: { mode: c.mode, block: c.block || null } });
         }
       }
-      if (kindOf(c.id) !== "light" && (c.block ?? "") !== (o.block ?? "")) {
+      if ((c.kind ?? kindOf(c.id)) !== "light" && (c.block ?? "") !== (o.block ?? "")) {
         const stoppedByIt = c.state === "OFF" && o.state === "ON";   // the OFF line already says why
         if (c.block && !stoppedByIt) log({ category: "water", type: "held-off", level: "warn", channelId: c.id, message: `${c.name} held off: ${blockLabel(c.block)}`, details: { block: c.block } });
         else if (!c.block) log({ category: "water", type: "released", level: "ok", channelId: c.id, message: `${c.name} no longer held off` });
@@ -295,15 +297,23 @@ export function attachRecorder(boardId: string, events: RecorderEvents, brokerUp
 
     flapFlush(nowMs, info);
 
-    // Mains
-    if (info.grid && p.grid && info.grid.present !== p.grid.present) {
-      if (!info.grid.present) {
+    // Mains (only while a ZMPT101B is attached: without one there is nothing to report)
+    const g = mainsGrid(info), pg = mainsGrid(p);
+    if (g && pg && g.present !== pg.present) {
+      if (!g.present) {
         openPeriod("grid-off", now);
         log({ category: "power", type: "grid-off", level: "bad", message: "Light (mains) went OFF, running on battery" });
       } else {
         closePeriod("grid-off", now);
-        log({ category: "power", type: "grid-on", level: "ok", message: `Light (mains) came back (≈ ${info.grid.volts} V)` });
+        log({ category: "power", type: "grid-on", level: "ok", message: `Light (mains) came back (≈ ${g.volts} V)` });
       }
+    } else if (pg && !pg.present && !g) {
+      closePeriod("grid-off", now);   // sensor unplugged during a cut: stop counting it
+    }
+    if (info.grid?.sensor === false && p.grid && p.grid.sensor !== false) {
+      log({ category: "power", type: "grid-sensor", level: "warn", message: "Mains sensor (ZMPT101B) not detected" });
+    } else if (info.grid && info.grid.sensor !== false && p.grid?.sensor === false) {
+      log({ category: "power", type: "grid-sensor", level: "ok", message: `Mains sensor (ZMPT101B) detected, light is ${info.grid.present ? "ON" : "OFF"}` });
     }
 
     // Battery
@@ -331,7 +341,13 @@ export function attachRecorder(boardId: string, events: RecorderEvents, brokerUp
         ? { category: "water", type: "tank-sensor-ok", level: "ok", message: "Tank sensor is reading again" }
         : { category: "water", type: "tank-sensor-lost", level: "warn", message: "No reading from the tank sensor" });
     }
-    const dry = info.automation?.drip.dryRun;
+    // Soil moisture sensor (firmware 2.3+)
+    if (info.soil && p.soil && info.soil.ok !== p.soil.ok) {
+      log(info.soil.ok
+        ? { category: "water", type: "soil-sensor-ok", level: "ok", message: `Soil moisture sensor is reading again (${info.soil.percent}%)` }
+        : { category: "water", type: "soil-sensor-lost", level: soilUsed(info) ? "warn" : "info", message: "No reading from the soil moisture sensor" });
+    }
+    const dry = dryRunLevel(info);
     if (info.tank?.ok && info.tank.percent >= 0 && dry !== undefined) {
       if (tankLowArmed && info.tank.percent <= dry) {
         tankLowArmed = false;
@@ -348,14 +364,15 @@ export function attachRecorder(boardId: string, events: RecorderEvents, brokerUp
   function sample(info: DeviceInfo, nowMs: number) {
     if (nowMs - lastReading < env.readingEveryMin * 60_000 - 2_000) return;
     lastReading = nowMs;
-    const t = info.tank, b = info.battery, g = info.grid;
+    const t = info.tank, b = info.battery, g = mainsGrid(info);
     run(() => db().query(
-      `INSERT INTO board_readings (board_id, at, tank_pct, tank_litres, battery_v, battery_pct, charging, grid_on, grid_v, rssi, free_heap, outputs_on)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO board_readings (board_id, at, tank_pct, tank_litres, soil_pct, battery_v, battery_pct, charging, grid_on, grid_v, rssi, free_heap, outputs_on)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         boardId, farmStamp(nowMs),
         t?.ok && t.percent >= 0 ? Math.round(t.percent) : null,
         t?.ok && t.percent >= 0 && t.litres ? Math.round(t.litres) : null,
+        soilPct(info),
         b?.present ? b.voltage : null,
         b?.present ? Math.round(b.percent) : null,
         b?.present && b.charging !== undefined ? (b.charging ? 1 : 0) : null,

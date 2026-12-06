@@ -9,6 +9,7 @@ import {
   emailError, fullNameError, mobileError, normalizeEmail, normalizeMobile, passwordError, usernameError,
 } from "@/lib/user-rules.mjs";
 import { Banner, Card, CardHead, Pill, Switch } from "../ui";
+import { Stamp } from "../../clock";
 
 const inputCls = "h-11 w-full min-w-0 rounded-lg border border-line bg-surface px-3 text-base outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/25";
 
@@ -51,9 +52,8 @@ export function UsersAdmin({ me, role, users }: { me: number; role: Role; users:
     : clients;
 
   return (
-    <main className="mx-auto w-full max-w-5xl flex-1 space-y-6 px-3 py-5 sm:px-6 sm:py-8">
+    <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-center gap-3">
-        <Link href="/dashboard" className="rounded-lg px-2 py-1 text-sm font-medium text-mute transition hover:bg-surface-2 hover:text-ink">‹ Dashboard</Link>
         <h1 className="text-2xl font-semibold tracking-tight">{isMaster ? "Users & clients" : "Clients"}</h1>
         {users && (
           <span className="text-sm text-mute">
@@ -73,7 +73,7 @@ export function UsersAdmin({ me, role, users }: { me: number; role: Role; users:
                 <Fact label="Username" value={master.username} />
                 <Fact label="Email" value={master.email ?? "—"} />
                 <Fact label="Mobile" value={master.mobile} />
-                <Fact label="Last login" value={master.lastLoginAt ?? "Never"} />
+                <Fact label="Last login" value={<Stamp value={master.lastLoginAt} fallback="Never" />} />
               </dl>
               <p className="mt-3 text-xs text-mute">
                 Set in <code className="font-mono">.env.local</code> (<code className="font-mono">MASTER_ADMIN_USERNAME</code>, <code className="font-mono">_PASSWORD</code>, <code className="font-mono">_MOBILE</code>, <code className="font-mono">_EMAIL</code>).
@@ -125,7 +125,7 @@ export function UsersAdmin({ me, role, users }: { me: number; role: Role; users:
   );
 }
 
-function Fact({ label, value }: { label: string; value: string }) {
+function Fact({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="text-xs text-mute">{label}</dt>
@@ -252,32 +252,43 @@ function UserRow({ u }: { u: UserView }) {
 
   return (
     <li className="py-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-leaf/20 font-semibold uppercase text-brand">{u.username.slice(0, 1)}</span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">
-            {u.username}{u.fullName && <span className="font-normal text-mute"> · {u.fullName}</span>}
-          </p>
-          <p className="truncate text-xs text-mute">
-            {u.email ?? "no email"} · {u.mobile}
-            {u.role === "client" && <> · {u.boards} board{u.boards === 1 ? "" : "s"}</>}
-          </p>
-          <p className="truncate text-xs text-mute">
-            {u.createdBy ? `added by ${u.createdBy}` : u.role === "client" ? `signed up${u.signupSource ? ` via ${u.signupSource}` : ""}` : "added"} {u.createdAt.slice(0, 10)}
-            {" · "}last login {u.lastLoginAt ?? "never"}
-          </p>
+      {/* Phone: details on top, controls on a second line under them. sm and up: one line */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full font-semibold uppercase ${u.active ? "bg-leaf/20 text-brand" : "bg-surface-2 text-mute"}`}>{u.username.slice(0, 1)}</span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-semibold">{u.username}</p>
+            {u.fullName && <p className="truncate text-sm text-mute">{u.fullName}</p>}
+            <p className="mt-0.5 truncate text-xs text-mute">
+              {u.email ?? "no email"} · {u.mobile}
+              {u.role === "client" && <> · {u.boards} board{u.boards === 1 ? "" : "s"}</>}
+            </p>
+            <p className="truncate text-xs text-mute">
+              {u.createdBy ? `added by ${u.createdBy}` : u.role === "client" ? `signed up${u.signupSource ? ` via ${u.signupSource}` : ""}` : "added"} {u.createdAt.slice(0, 10)}
+              {" · "}last login <Stamp value={u.lastLoginAt} fallback="never" />
+            </p>
+          </div>
         </div>
-        <Pill tone={u.active ? "ok" : "idle"}>{u.active ? "Active" : "Disabled"}</Pill>
-        <Switch
-          checked={u.active}
-          disabled={busy}
-          label={u.active ? `Disable ${u.username}` : `Enable ${u.username}`}
-          onChange={(v) => run("PATCH", { active: v })}
-        />
-        <Link href={`/dashboard/users/${u.id}`} className="h-9 rounded-lg border border-line px-3 text-sm leading-9 font-medium hover:bg-surface-2">Details</Link>
-        <button onClick={() => setOpen((o) => !o)} className="h-9 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2">
-          {open ? "Close" : "Edit"}
-        </button>
+
+        <div className="flex items-center gap-2 pl-13 sm:shrink-0 sm:pl-0">
+          <Switch
+            checked={u.active}
+            disabled={busy}
+            label={u.active ? `Disable ${u.username}` : `Enable ${u.username}`}
+            onChange={(v) => run("PATCH", { active: v })}
+          />
+          <span className={`w-16 text-sm font-medium ${u.active ? "text-ok" : "text-mute"}`}>{u.active ? "Active" : "Disabled"}</span>
+          <div className="ml-auto flex gap-2 sm:ml-2">
+            <Link href={`/dashboard/users/${u.id}`} className="h-9 rounded-lg border border-line px-3 text-sm leading-9 font-medium hover:bg-surface-2">Details</Link>
+            <button
+              onClick={() => setOpen((o) => !o)}
+              aria-expanded={open}
+              className={`h-9 rounded-lg border px-3 text-sm font-medium transition ${open ? "border-brand/40 bg-brand/8 text-brand" : "border-line hover:bg-surface-2"}`}
+            >
+              {open ? "Close" : "Edit"}
+            </button>
+          </div>
+        </div>
       </div>
 
       {open && (

@@ -2,9 +2,9 @@
 
 import { useState, type ReactNode } from "react";
 import type { AutomationInput, AutomationSettings, DeviceInfo } from "@/lib/types";
-import { automationInput, sameAutomation, validateAutomation } from "@/lib/channels";
+import { automationInput, dryRunLevel, mainsGrid, noMainsSensor, sameAutomation, soilPct, soilUsed, tankUsed, validateAutomation } from "@/lib/channels";
 import { useBoardApi } from "./board-context";
-import { Card, CardHead, Empty, IconDrop, IconLeafSave, IconPlug, Switch, TankGlyph, toneColor, type Tone } from "./ui";
+import { Card, CardHead, Empty, IconDrop, IconLeafSave, IconPlug, IconSprout, Switch, TankGlyph, toneColor, type Tone } from "./ui";
 
 const CMD_TIMEOUT_MS = 6_000;
 
@@ -14,15 +14,21 @@ export function TankCard({ className = "", info, online }: { className?: string;
   const tank = info?.tank;
   const auto = info?.automation;
   const pct = tank?.ok && tank.percent >= 0 ? tank.percent : null;
+  // Firmware 2.2+: each pump has its own limits; older boards: one shared fill / drip setting
+  const sensorPumps = (info?.channels ?? []).filter((c) => c.sensor === "tank");
+  const highs = sensorPumps.map((c) => c.high ?? 100).filter((h) => h < 100);
+  const dry = dryRunLevel(info);
+  const full = auto?.fill?.stop ?? (highs.length ? Math.min(...highs) : 95);
+  const low = auto?.fill?.start ?? 30;
   const tone: Tone = !online || pct === null ? "idle"
-    : auto && pct < auto.drip.dryRun ? "bad"
-      : auto && pct <= auto.fill.start ? "warn" : "ok";
+    : dry !== undefined && pct < dry ? "bad"
+      : pct <= low ? "warn" : "ok";
   const label = !info ? "Waiting for board"
     : !tank ? "Needs firmware 2.0"
-      : !tank.ok ? "No reading from the sensor"
-        : auto && pct! >= auto.fill.stop ? "Full"
-          : auto && pct! < auto.drip.dryRun ? "Too low for drip"
-            : auto && pct! <= auto.fill.start ? "Low, needs filling" : "Normal";
+      : !tank.ok ? "No sensor reading"
+        : pct! >= full ? "Full"
+          : dry !== undefined && pct! < dry ? "Too low for pumps"
+            : pct! <= low ? "Low, needs filling" : "Normal";
 
   return (
     <Card className={`flex flex-col ${className}`}>
@@ -40,19 +46,115 @@ export function TankCard({ className = "", info, online }: { className?: string;
             </p>
           )}
           {tank && !tank.ok && online && (
-            <p className="mt-1 text-xs text-warn">Check the sensor wiring and the 1k/2k divider on Echo. Level mode keeps the fill pump off.</p>
+            tankUsed(info)
+              ? <p className="mt-1 text-xs text-warn">Sensor not attached or not wired right (check the 1k/2k divider on Echo). Pumps that follow it stay off.</p>
+              : <p className="mt-1 text-xs text-mute">No JSN-SR04T attached. Attach one and the level shows here by itself.</p>
           )}
         </div>
       </div>
-      {auto && (
+      {auto?.fill && auto.drip ? (
         <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
           <Mini label="Drip stops" value={`< ${auto.drip.dryRun}%`} />
           <Mini label="Fill starts" value={`≤ ${auto.fill.start}%`} />
           <Mini label="Fill stops" value={`≥ ${auto.fill.stop}%`} />
         </div>
-      )}
+      ) : sensorPumps.length ? (
+        <div className="mt-4 grid grid-cols-2 gap-2 text-center text-xs">
+          {sensorPumps.map((c) => (
+            <Mini key={c.id} label={c.name} value={limitsText(c.low ?? 0, c.high ?? 100)} />
+          ))}
+        </div>
+      ) : info?.channels?.some((c) => c.sensor !== undefined) ? (
+        <p className="mt-4 rounded-xl bg-surface-2 px-3 py-2 text-xs text-mute">
+          No pump uses this sensor. Open a pump&apos;s settings and pick Water sensor → Tank level sensor.
+        </p>
+      ) : null}
     </Card>
   );
+}
+
+/* ---------------- soil moisture ---------------- */
+
+/** Driest "water at" % and wettest "wet at" % of the pumps using the soil sensor (defaults 35 / 60). */
+export function soilLimits(info: DeviceInfo | null | undefined): { dry: number; wet: number } {
+  const pumps = (info?.channels ?? []).filter((c) => c.soil);
+  return {
+    dry: pumps.length ? Math.max(...pumps.map((c) => c.dry ?? 35)) : 35,
+    wet: pumps.length ? Math.min(...pumps.map((c) => c.wet ?? 60)) : 60,
+  };
+}
+
+/** Dry soil = needs water (warn), wet = ok. */
+export function soilTone(pct: number | null, online: boolean, info: DeviceInfo | null | undefined): Tone {
+  if (!online || pct === null) return "idle";
+  return pct <= soilLimits(info).dry ? "warn" : "ok";
+}
+
+export function SoilCard({ className = "", info, online }: { className?: string; info: DeviceInfo | null; online: boolean }) {
+  const soil = info?.soil;
+  const pct = soilPct(info);
+  const { dry, wet } = soilLimits(info);
+  const pumps = (info?.channels ?? []).filter((c) => c.soil);
+  const tone = soilTone(pct, online, info);
+  const label = !info ? "Waiting for board"
+    : !soil ? "Needs firmware 2.3"
+      : pct === null ? "No sensor reading"
+        : pct <= dry ? "Dry, needs water"
+          : pct >= wet ? "Wet" : "Moist";
+
+  return (
+    <Card className={`flex flex-col ${className}`}>
+      <CardHead title="Soil moisture" icon={<IconSprout />} right={<span className="shrink-0 text-xs text-mute">GPIO {soil?.pin ?? 39}</span>} />
+      <div className="flex items-end gap-4">
+        <p className="text-4xl font-semibold tabular-nums tracking-tight" style={{ color: pct !== null ? toneColor[tone] : undefined }}>
+          {pct !== null ? `${pct}%` : "—"}
+        </p>
+        <div className="min-w-0 pb-1">
+          <p className="font-medium">{label}</p>
+          {soil?.ok && <p className="text-xs text-mute">Sensor {soil.mv} mV</p>}
+        </div>
+      </div>
+
+      {/* 0 % dry ... 100 % wet, with the pumps' dry / wet marks */}
+      <div className="relative mt-4 h-3 rounded-full" style={{ background: "linear-gradient(90deg, #c08a4a, #d9c27a 40%, var(--water))" }}
+        role="img" aria-label={pct === null ? "No soil reading" : `Soil moisture ${pct}%`}>
+        {pumps.length > 0 && <>
+          <span className="absolute -top-1 h-5 w-0.5 rounded bg-ink/50" style={{ left: `${dry}%` }} title={`Water at ${dry}%`} />
+          <span className="absolute -top-1 h-5 w-0.5 rounded bg-ink/50" style={{ left: `${wet}%` }} title={`Wet at ${wet}%`} />
+        </>}
+        {pct !== null && (
+          <span className="absolute top-1/2 size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface shadow"
+            style={{ left: `${pct}%`, background: toneColor[tone] }} />
+        )}
+      </div>
+      <div className="mt-1 flex justify-between text-xs text-mute"><span>Dry</span><span>Wet</span></div>
+
+      {soil && !soil.ok && online && (
+        soilUsed(info)
+          ? <p className="mt-2 text-xs text-warn">Sensor not attached or not wired right. Scheduled pumps run as normal; pumps on Auto by moisture stay off.</p>
+          : <p className="mt-2 text-xs text-mute">No soil sensor attached. Connect AOUT to GPIO 39 (sensor on 3.3 V) and the reading shows here by itself.</p>
+      )}
+      {pumps.length ? (
+        <div className="mt-4 grid grid-cols-2 gap-2 text-center text-xs">
+          {pumps.map((c) => (
+            <Mini key={c.id} label={c.name} value={c.mode === "moisture" ? `waters ${c.dry}–${c.wet}%` : `skips at ${c.wet}%`} />
+          ))}
+        </div>
+      ) : soil ? (
+        <p className="mt-4 rounded-xl bg-surface-2 px-3 py-2 text-xs text-mute">
+          No pump uses this sensor. Open a pump&apos;s settings and turn on Soil moisture sensor.
+        </p>
+      ) : null}
+    </Card>
+  );
+}
+
+/** "10–95%", "stops < 10%", "stops at 95%" */
+function limitsText(low: number, high: number): string {
+  if (low && high < 100) return `runs ${low}–${high}%`;
+  if (low) return `stops below ${low}%`;
+  if (high < 100) return `stops at ${high}%`;
+  return "no limits";
 }
 
 function Mini({ label, value }: { label: string; value: string }) {
@@ -67,7 +169,9 @@ function Mini({ label, value }: { label: string; value: string }) {
 /* ---------------- mains / light available ---------------- */
 
 export function GridCard({ className = "", info, online }: { className?: string; info: DeviceInfo | null; online: boolean }) {
-  const grid = info?.grid;
+  const raw = info?.grid;
+  const grid = mainsGrid(info);
+  const noSensor = noMainsSensor(info);
   const on = online && !!grid?.present;
   const color = on ? "var(--bulb)" : "var(--mute)";
   return (
@@ -77,7 +181,7 @@ export function GridCard({ className = "", info, online }: { className?: string;
         className="pointer-events-none absolute -top-20 -right-20 h-56 w-56 rounded-full transition-opacity duration-700"
         style={{ background: "radial-gradient(circle, var(--bulb), transparent 70%)", opacity: on ? 0.22 : 0 }}
       />
-      <CardHead title="Light (mains)" icon={<IconPlug />} right={<span className="text-xs text-mute">ZMPT101B · GPIO {grid?.pin ?? 35}</span>} />
+      <CardHead title="Light (mains)" icon={<IconPlug />} right={<span className="text-xs text-mute">ZMPT101B · GPIO {raw?.pin ?? 35}</span>} />
       <div className="relative flex items-center gap-4">
         <span
           className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl border-2 transition"
@@ -89,10 +193,11 @@ export function GridCard({ className = "", info, online }: { className?: string;
         </span>
         <div className="min-w-0">
           <p className="text-2xl font-semibold tracking-tight" style={{ color: grid ? (on ? "var(--ok)" : "var(--bad)") : undefined }}>
-            {!info ? "—" : !grid ? "No sensor data" : grid.present ? "Light is ON" : "Light is OFF"}
+            {!info ? "—" : noSensor ? "No sensor" : !grid ? "No sensor data" : grid.present ? "Light is ON" : "Light is OFF"}
           </p>
           <p className="text-sm text-mute">
-            {!grid ? (info ? "Needs firmware 2.0" : "Waiting for the board")
+            {noSensor ? "ZMPT101B not attached. Attach one and the light status shows here by itself."
+              : !grid ? (info ? "Needs firmware 2.0" : "Waiting for the board")
               : grid.present ? `≈ ${grid.volts} V AC · battery can charge` : "Power cut · running on battery"}
           </p>
         </div>
@@ -222,10 +327,10 @@ export function SensorBypassCard({
         {!auto ? (info ? "Needs firmware 2.0" : "Waiting for the board")
           : !supported ? "Flash the latest firmware to use the sensor bypass."
             : on
-              ? <><b>On</b>: both pumps follow their schedule or switch only. Tank level and battery are <b>not</b> checked, so the drip pump can run dry and the fill pump can overflow.</>
+              ? <><b>On</b>: all pumps follow their schedule or switch only. Tank level and battery are <b>not</b> checked, so pumps can run dry or overflow the tank.</>
               : "Off. Pumps stop on low tank, full tank and power saving."}
       </div>
-      {on && <p className="mt-2 text-xs text-mute">The fill pump still rests after its max run time. Level mode still needs the tank sensor.</p>}
+      {on && <p className="mt-2 text-xs text-mute">Pumps still rest after their max run time. Level mode still needs the tank sensor.</p>}
       {busy && <p className="mt-2 text-sm text-mute">Saving…</p>}
       {(error || timedOut) && <p role="alert" className="mt-2 text-sm text-bad">{error ?? "The board did not confirm the change. Check that it is online."}</p>}
     </Card>
@@ -272,6 +377,7 @@ export function WaterSettingsCard({
           key={JSON.stringify(automationInput(auto))}
           auto={auto}
           tankCm={info?.tank?.ok ? info.tank.distanceCm : null}
+          soilMv={info?.soil?.ok ? info.soil.mv : null}
           online={online}
           now={now}
           onUnauthorized={onUnauthorized}
@@ -282,8 +388,8 @@ export function WaterSettingsCard({
 }
 
 function WaterSettingsForm({
-  auto, tankCm, online, now, onUnauthorized,
-}: { auto: AutomationSettings; tankCm: number | null; online: boolean; now: number; onUnauthorized: () => void }) {
+  auto, tankCm, soilMv, online, now, onUnauthorized,
+}: { auto: AutomationSettings; tankCm: number | null; soilMv: number | null; online: boolean; now: number; onUnauthorized: () => void }) {
   const saved = automationInput(auto);
   const [d, setD] = useState<AutomationInput>(saved);
   const { pending, error, send } = useAutomationSender(onUnauthorized);
@@ -302,16 +408,35 @@ function WaterSettingsForm({
         <Num label="Tank size (0 = hide)" unit="L" value={d.tankL} onChange={set("tankL")} />
       </Group>
 
-      <Group title="Tank fill pump (well)" hint="Level mode starts the pump at the start %. In every mode it stops at the stop % so the tank never overflows.">
-        <Num label="Start filling at" unit="%" value={d.fillStart} onChange={set("fillStart")} />
-        <Num label="Stop at" unit="%" value={d.fillStop} onChange={set("fillStop")} />
-        <Num label="Max run (0 = no limit)" unit="min" value={d.fillMax} onChange={set("fillMax")} />
-        <Num label="Rest after max run" unit="min" value={d.fillRest} onChange={set("fillRest")} />
-      </Group>
+      {d.soilDryMv !== undefined && d.soilWetMv !== undefined && (
+        <Group title="Soil moisture sensor" hint="Push the sensor into dry soil (or hold it in air) and press Use now on Dry. Then put it in a glass of water (only up to the line) and press Use now on Wet.">
+          <Num label="Dry reading (0%)" unit="mV" value={d.soilDryMv} onChange={set("soilDryMv")}
+            action={soilMv !== null ? { label: `Use now (${Math.round(soilMv)})`, run: () => set("soilDryMv")(Math.round(soilMv)) } : undefined} />
+          <Num label="Wet reading (100%)" unit="mV" value={d.soilWetMv} onChange={set("soilWetMv")}
+            action={soilMv !== null ? { label: `Use now (${Math.round(soilMv)})`, run: () => set("soilWetMv")(Math.round(soilMv)) } : undefined} />
+        </Group>
+      )}
 
-      <Group title="Drip pump" hint="The drip pump won't run below this level, so it never runs dry.">
-        <Num label="Stop below" unit="%" value={d.dryRun} onChange={set("dryRun")} />
-      </Group>
+      {/* Firmware 2.1 and older: one shared setting. 2.2+: set per pump (pump settings → Water sensor) */}
+      {auto.fill && auto.drip ? (
+        <>
+        <Group title="Tank fill pump (well)" hint="Level mode starts the pump at the start %. In every mode it stops at the stop % so the tank never overflows.">
+          <Num label="Start filling at" unit="%" value={d.fillStart} onChange={set("fillStart")} />
+          <Num label="Stop at" unit="%" value={d.fillStop} onChange={set("fillStop")} />
+          <Num label="Max run (0 = no limit)" unit="min" value={d.fillMax} onChange={set("fillMax")} />
+          <Num label="Rest after max run" unit="min" value={d.fillRest} onChange={set("fillRest")} />
+        </Group>
+
+        <Group title="Drip pump" hint="The drip pump won't run below this level, so it never runs dry.">
+          <Num label="Stop below" unit="%" value={d.dryRun} onChange={set("dryRun")} />
+        </Group>
+
+        </>
+      ) : (
+        <p className="rounded-xl bg-surface-2 px-3 py-2 text-sm text-mute">
+          Pump limits (don&apos;t run below, stop at, max run) are set for each pump: open the pump&apos;s settings → Water sensor.
+        </p>
+      )}
 
       {(dirty || error || timedOut || busy) && (
         <div>

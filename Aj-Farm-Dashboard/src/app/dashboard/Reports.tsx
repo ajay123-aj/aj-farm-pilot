@@ -3,7 +3,10 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import type { Analytics, ReportRange } from "@/lib/types";
 import { useBoardApi } from "./board-context";
-import { Card, CardHead, Empty, IconBolt, IconBulb, IconChip, IconDrop } from "./ui";
+import { kindLabel } from "@/lib/channels";
+import { fmtHM, fmtHour } from "@/lib/time-format";
+import { useHour12 } from "../clock";
+import { Card, CardHead, Empty, IconBolt, IconBulb, IconChip, IconDrop, IconSprout } from "./ui";
 
 const RANGES: { key: ReportRange; label: string }[] = [
   { key: "24h", label: "24 hours" },
@@ -23,8 +26,8 @@ export function hm(sec: number): string {
 const litres = (n: number) => `${n.toLocaleString("en-IN")} L`;
 const wall = (s: string) => Date.parse(s.replace(" ", "T") + "Z");
 const shortDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
-const stampLabel = (s: string, range: ReportRange) =>
-  range === "24h" ? s.slice(11, 16) : `${shortDay(s.slice(0, 10))}${range === "7d" ? `, ${s.slice(11, 16)}` : ""}`;
+const stampLabel = (s: string, range: ReportRange, h12: boolean) =>
+  range === "24h" ? fmtHM(s.slice(11, 16), h12) : `${shortDay(s.slice(0, 10))}${range === "7d" ? `, ${fmtHM(s.slice(11, 16), h12)}` : ""}`;
 
 /** Analysis of one board's history (stored by the dashboard server). */
 export function Reports({ onUnauthorized }: { onUnauthorized: () => void }) {
@@ -36,6 +39,7 @@ export function Reports({ onUnauthorized }: { onUnauthorized: () => void }) {
   const unauthorized = useRef(onUnauthorized);
   useEffect(() => { unauthorized.current = onUnauthorized; });
   const url = api(`/analytics?range=${range}`);
+  const h12 = useHour12();
 
   useEffect(() => {
     let alive = true;
@@ -79,7 +83,7 @@ export function Reports({ onUnauthorized }: { onUnauthorized: () => void }) {
             </button>
           ))}
         </div>
-        {d && <span className="text-xs text-mute">{stampLabel(d.from, "7d")} → {stampLabel(d.to, "7d")} · farm time</span>}
+        {d && <span className="text-xs text-mute">{stampLabel(d.from, "7d", h12)} → {stampLabel(d.to, "7d", h12)} · farm time</span>}
         {loading && d && <span className="text-xs text-mute">Updating…</span>}
       </div>
 
@@ -137,6 +141,20 @@ export function Reports({ onUnauthorized }: { onUnauthorized: () => void }) {
                 color="var(--leaf)" unit="%" label="battery charge"
               />
             </Card>
+            <Card className="xl:col-span-2">
+              <CardHead title="Soil moisture" icon={<IconSprout />}
+                right={d.soil.avgPct !== null ? <span className="text-sm text-mute">avg {d.soil.avgPct}% · {d.soil.minPct}% – {d.soil.maxPct}%</span> : null} />
+              <LineChart
+                points={d.soil.points.map((p) => ({ at: p.at, v: p.pct }))}
+                from={d.from} to={d.to} range={range}
+                color="#a1662f" unit="%" label="soil moisture"
+              />
+              <p className="mt-2 text-xs text-mute">
+                {d.soil.avgPct !== null
+                  ? "0% = dry soil, 100% = wet. A rise shows watering (or rain); a slow fall shows the soil drying out."
+                  : "Soil moisture is saved once the board runs firmware 2.3 or newer with a soil sensor on GPIO 39. Check the Water page: when it shows a soil %, this chart fills in from then on."}
+              </p>
+            </Card>
           </div>
 
           {/* Run time per output: one small chart each */}
@@ -151,7 +169,7 @@ export function Reports({ onUnauthorized }: { onUnauthorized: () => void }) {
                         <p className="flex min-w-0 items-center gap-2 font-medium">
                           <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: o.kind === "light" ? "var(--bulb)" : "var(--water)" }} />
                           <span className="truncate">{o.name}</span>
-                          <span className="shrink-0 text-xs font-normal text-mute">{o.kind === "light" ? "light" : o.kind === "drip" ? "drip pump" : "tank fill"}</span>
+                          <span className="shrink-0 text-xs font-normal text-mute">{kindLabel(o.kind).toLowerCase()}</span>
                         </p>
                         <p className="shrink-0 text-sm tabular-nums">
                           <b>{hm(o.totalSec)}</b>
@@ -196,7 +214,7 @@ export function Reports({ onUnauthorized }: { onUnauthorized: () => void }) {
               <ul className="divide-y divide-line text-sm">
                 {d.grid.recent.map((o) => (
                   <li key={o.start} className="flex items-center justify-between gap-3 py-2">
-                    <span>{stampLabel(o.start, "7d")} → {o.end ? (o.end.slice(0, 10) === o.start.slice(0, 10) ? o.end.slice(11, 16) : stampLabel(o.end, "7d")) : <b>still off</b>}</span>
+                    <span>{stampLabel(o.start, "7d", h12)} → {o.end ? (o.end.slice(0, 10) === o.start.slice(0, 10) ? fmtHM(o.end.slice(11, 16), h12) : stampLabel(o.end, "7d", h12)) : <b>still off</b>}</span>
                     <span className="font-medium tabular-nums">{hm(o.sec)}</span>
                   </li>
                 ))}
@@ -234,6 +252,7 @@ function LineChart({
   from: string; to: string; range: ReportRange; color: string; unit: string; label: string;
 }) {
   const [hover, setHover] = useState<number | null>(null);
+  const h12 = useHour12();
   const has = points.some((p) => p.v !== null);
   if (!has) return <div style={{ height: H }} className="grid place-items-center rounded-2xl bg-surface-2 text-sm text-mute">No {label} readings in this range</div>;
 
@@ -311,7 +330,7 @@ function LineChart({
                 className="card-shadow pointer-events-none absolute top-0 z-10 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs whitespace-nowrap"
                 style={{ left: pct(hp.at), transform: `translateX(${x(hp.at) > W * 0.7 ? "calc(-100% - 8px)" : "8px"})` }}
               >
-                <span className="block text-mute">{stampLabel(hp.at, range === "24h" ? "24h" : "7d")}</span>
+                <span className="block text-mute">{stampLabel(hp.at, range === "24h" ? "24h" : "7d", h12)}</span>
                 <b className="tabular-nums">{hp.v}{unit}</b>{hp.extra ? <span className="text-mute"> · {hp.extra}</span> : null}
               </span>
             </>
@@ -324,9 +343,10 @@ function LineChart({
 }
 
 function TimeAxis({ from, to, range }: { from: string; to: string; range: ReportRange }) {
+  const h12 = useHour12();
   const t0 = wall(from), t1 = wall(to);
   const mid = new Date((t0 + t1) / 2).toISOString().slice(0, 19).replace("T", " ");
-  const fmt = (s: string) => (range === "24h" ? s.slice(11, 16) : shortDay(s.slice(0, 10)));
+  const fmt = (s: string) => (range === "24h" ? fmtHM(s.slice(11, 16), h12) : shortDay(s.slice(0, 10)));
   return (
     <div className="mt-1 ml-11 flex justify-between text-[11px] text-mute">
       <span>{fmt(from)}</span><span>{fmt(mid)}</span><span>{range === "24h" ? "now" : "today"}</span>
@@ -337,12 +357,17 @@ function TimeAxis({ from, to, range }: { from: string; to: string; range: Report
 /** Columns: seconds ON per hour / day for one output. Hover a column for its value. */
 function Columns({ values, labels, range, color, name }: { values: number[]; labels: string[]; range: ReportRange; color: string; name: string }) {
   const [hover, setHover] = useState<number | null>(null);
+  const h12 = useHour12();
   const max = Math.max(...values, 0);
   const h = 96;
   // Clean top tick: 15 / 30 min, 1 / 2 / 4 / 6 / 12 / 24 h
   const steps = [900, 1800, 3600, 7200, 14400, 21600, 43200, 86400];
   const top = steps.find((s) => s >= max) ?? Math.max(max, 1);
-  const label = (i: number) => (range === "24h" ? `${labels[i]}–${String((Number(labels[i].slice(0, 2)) + 1) % 24).padStart(2, "0")}:00` : shortDay(labels[i]));
+  const label = (i: number) => {
+    if (range !== "24h") return shortDay(labels[i]);
+    const hr = Number(labels[i].slice(0, 2));
+    return `${fmtHour(hr, h12)}–${fmtHour(hr + 1, h12)}`;
+  };
 
   return (
     <div>

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { getSession } from "@/lib/session";
 import { listBoardConns } from "@/lib/boards";
-import { getHub, getSnapshot, summarize } from "@/lib/mqtt";
+import { getHub, getSnapshot } from "@/lib/mqtt";
 import { Dashboard } from "../Dashboard";
 
 export const metadata: Metadata = { title: "Dashboard · AJ Farm" };
@@ -38,8 +38,7 @@ async function AuthedDashboard({ params }: { params: Promise<{ boardId: string }
       key={board.boardId}   // fresh state when switching boards
       user={session.user}
       role={session.role}
-      board={{ boardId: board.boardId, name: board.name }}
-      boards={summarize(boards)}
+      board={{ boardId: board.boardId, name: board.name, modelCode: board.modelCode, modelName: board.modelName }}
       initial={initial}
     />
   );

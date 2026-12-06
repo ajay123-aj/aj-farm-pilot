@@ -5,7 +5,8 @@
 #include "TimeService.h"
 
 String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, const BatteryService& battery, const ChannelService& channels,
-                                   const GridService& grid, const TankService& tank, const AutomationService& automation) {
+                                   const GridService& grid, const TankService& tank, const SoilService& soil,
+                                   const AutomationService& automation) {
   unsigned long now = millis();
   String j;
   j.reserve(6000);
@@ -14,6 +15,7 @@ String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, 
   j += "\"name\":\"" + jsonEscape(DEVICE_NAME) + "\",";
   j += "\"boardId\":\"" BOARD_ID "\",";
   j += "\"id\":\"" + jsonEscape(mqtt.clientId()) + "\",";
+  j += "\"model\":\"" BOARD_MODEL "\",";
   j += "\"firmware\":\"" FIRMWARE_VERSION "\",";
   j += "\"chip\":\"" + jsonEscape(ESP.getChipModel()) + "\",";
   j += "\"cpuMhz\":" + String(ESP.getCpuFreqMHz()) + ",";
@@ -57,9 +59,11 @@ String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, 
   j += "\"channels\":" + channels.toJson() + ",";
 
   j += "\"grid\":{";
+  j += "\"sensor\":" + String(grid.sensor() ? "true" : "false") + ",";
   j += "\"present\":" + String(grid.present() ? "true" : "false") + ",";
   j += "\"volts\":" + String(grid.volts(), 0) + ",";
   j += "\"rmsMv\":" + String(grid.rmsMv(), 0) + ",";
+  j += "\"biasMv\":" + String(grid.biasMv(), 0) + ",";
   j += "\"pin\":" + String(grid.pin());
   j += "},";
 
@@ -68,6 +72,13 @@ String DeviceInfoService::buildJson(MqttManager& mqtt, const WiFiManager& wifi, 
   j += "\"distanceCm\":" + String(tank.distanceCm(), 1) + ",";
   j += "\"percent\":" + String(tank.percent()) + ",";
   j += "\"litres\":" + String(tank.litres());
+  j += "},";
+
+  j += "\"soil\":{";
+  j += "\"ok\":" + String(soil.ok() ? "true" : "false") + ",";
+  j += "\"mv\":" + String(soil.mv(), 0) + ",";
+  j += "\"percent\":" + String(soil.percent()) + ",";
+  j += "\"pin\":" + String(soil.pin());
   j += "},";
 
   j += "\"automation\":" + automation.toJson() + ",";

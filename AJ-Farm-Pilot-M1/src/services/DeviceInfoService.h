@@ -6,11 +6,13 @@
 #include "ChannelService.h"
 #include "GridService.h"
 #include "TankService.h"
+#include "SoilService.h"
 #include "AutomationService.h"
 
-// Builds the JSON with device + WiFi + MQTT + battery + grid + tank + channel details that the dashboard shows.
+// Builds the JSON with device + WiFi + MQTT + battery + grid + tank + soil + channel details that the dashboard shows.
 class DeviceInfoService {
 public:
   static String buildJson(MqttManager& mqtt, const WiFiManager& wifi, const BatteryService& battery, const ChannelService& channels,
-                          const GridService& grid, const TankService& tank, const AutomationService& automation);
+                          const GridService& grid, const TankService& tank, const SoilService& soil,
+                          const AutomationService& automation);
 };

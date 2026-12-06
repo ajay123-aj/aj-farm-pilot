@@ -1,33 +1,52 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { BoardSummary, BoardView } from "@/lib/types";
+import type { BoardModel, BoardView } from "@/lib/types";
 import {
   BOARD_NAME_MAX, MQTT_PASSWORD_MAX, MQTT_USER_MAX, boardFieldsError, boardIdError, suggestBoardId, topicBase,
 } from "@/lib/board-rules.mjs";
-import { Banner, Card, CardHead, Dot, Pill, type Tone } from "../ui";
+import { firmwareFolder } from "@/lib/model-rules.mjs";
+import { Card, CardHead } from "./ui";
+import { AlertButton, AlertDialog } from "./Alert";
 
-type Row = BoardView & { live: BoardSummary };
-type Draft = { boardId: string; name: string; mqttHost: string; mqttPort: string; mqttUsername: string; mqttPassword: string; removePassword: boolean; ownerId: string };
-type Client = { id: number; username: string; fullName: string };
+/*
+ * Add / edit / delete boards and their Config.h lines. Used on /dashboard: the "Add board" tile,
+ * the ⋮ menu on each board card, and the first-board card when the account has no board yet.
+ */
+
+type Draft = { boardId: string; name: string; modelId: string; mqttHost: string; mqttPort: string; mqttUsername: string; mqttPassword: string; removePassword: boolean; ownerId: string };
+export type Client = { id: number; username: string; fullName: string };
+/** A board model as the picker needs it. */
+export type ModelOption = Pick<BoardModel, "id" | "code" | "name" | "description" | "active">;
+/** A board as the edit form needs it (never the MQTT password). */
+export type ManagedBoard = Omit<BoardView, "createdAt" | "id">;
 
 const inputCls = "h-11 w-full min-w-0 rounded-lg border border-line bg-surface px-3 text-base outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/25";
 
-const liveTone = (b: BoardSummary): Tone => (!b.brokerConnected ? "idle" : b.status === "online" ? "ok" : b.status === "offline" ? "bad" : "idle");
-const liveLabel = (b: BoardSummary) => (!b.brokerConnected ? "Broker not reachable" : b.status === "online" ? "Online" : b.status === "offline" ? "Offline" : "Waiting for board");
-
 function draftError(d: Draft, adding: boolean): string | null {
-  return (adding ? boardIdError(d.boardId.trim()) : null) ?? boardFieldsError({
+  return (adding ? boardIdError(d.boardId.trim()) : null) ?? (d.modelId ? null : "Pick the board model.") ?? boardFieldsError({
     name: d.name.trim(), host: d.mqttHost.trim(), port: Number(d.mqttPort), username: d.mqttUsername.trim(), password: d.mqttPassword,
   });
 }
 
+/** Model code -> firmware folder, for the Config.h steps. */
+const folderOf = (models: ModelOption[], id: string | number | null | undefined) =>
+  firmwareFolder(models.find((m) => String(m.id) === String(id))?.code ?? "m1");
+
+const newDraft = (models: ModelOption[], last?: Pick<BoardView, "mqttHost" | "mqttPort" | "mqttUsername">): Draft => ({
+  boardId: suggestBoardId(), name: "",
+  // One active model: pick it. Several: make the user choose.
+  modelId: (() => { const a = models.filter((m) => m.active); return a.length === 1 ? String(a[0].id) : ""; })(),
+  mqttHost: last?.mqttHost ?? "", mqttPort: String(last?.mqttPort ?? 1883), mqttUsername: last?.mqttUsername ?? "",
+  mqttPassword: "", removePassword: false, ownerId: "",
+});
+
 /** Calls a /api/boards endpoint; returns [error, json]. */
 function useApi() {
   const router = useRouter();
-  /** refresh: reload the page data after a change (off on /dashboard, which would jump to the new board). */
+  /** refresh: reload the page data after a change (off for the first board, which would swap the card away). */
   return async <T,>(url: string, method: string, body?: object, refresh = true): Promise<[string | null, T | null]> => {
     try {
       const res = await fetch(url, {
@@ -35,7 +54,7 @@ function useApi() {
         headers: body ? { "Content-Type": "application/json" } : undefined,
         body: body ? JSON.stringify(body) : undefined,
       });
-      if (res.status === 401) { router.push("/login?next=/dashboard/boards"); return ["Signed out.", null]; }
+      if (res.status === 401) { router.push("/login?next=/dashboard"); return ["Signed out.", null]; }
       const json = (await res.json().catch(() => ({}))) as T & { error?: string };
       if (!res.ok) return [json.error || `Request failed (${res.status})`, null];
       if (method !== "GET" && refresh) router.refresh();
@@ -46,125 +65,218 @@ function useApi() {
   };
 }
 
-/** staff (super admin, sub-admin): every board, with its client. A client: only their own boards. */
-export function BoardsAdmin({ boards, staff, clients }: { boards: Row[] | null; staff: boolean; clients: Client[] }) {
+/* ---------------- popup ---------------- */
+
+/** Popup with a title bar and close button. Mount it to open; Esc or a click outside closes it. */
+function Modal({ title, onClose, children, locked = false }: { title: string; onClose: () => void; children: ReactNode; locked?: boolean }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = ref.current;
+    if (d && !d.open) d.showModal();
+  }, []);
   return (
-    <main className="mx-auto w-full max-w-5xl flex-1 space-y-6 px-3 py-5 sm:px-6 sm:py-8">
-      <div className="flex flex-wrap items-center gap-3">
-        <Link href="/dashboard" className="rounded-lg px-2 py-1 text-sm font-medium text-mute transition hover:bg-surface-2 hover:text-ink">‹ Boards</Link>
-        <h1 className="text-2xl font-semibold tracking-tight">{staff ? "Manage boards" : "My boards"}</h1>
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={(e) => { e.preventDefault(); if (!locked) onClose(); }}
+      onClick={(e) => { if (e.target === ref.current && !locked) onClose(); }}
+      className="alert-pop m-auto max-h-[calc(100dvh-2rem)] w-[min(42rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/45 backdrop:backdrop-blur-[2px]"
+    >
+      <div className="flex items-center gap-3 border-b border-line px-5 py-4 sm:px-6">
+        <span className="grid size-9 place-items-center rounded-xl bg-brand/12 text-brand"><BoardIcon /></span>
+        <h2 className="min-w-0 flex-1 truncate text-lg font-semibold">{title}</h2>
+        <button type="button" onClick={onClose} disabled={locked} aria-label="Close" className="grid size-9 place-items-center rounded-lg text-mute hover:bg-surface-2 hover:text-ink disabled:opacity-40">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
       </div>
-
-      {!boards ? (
-        <Banner tone="bad">Can&apos;t reach the database. Check the <code className="font-mono">DB_*</code> settings and <code className="font-mono">ENCRYPTION_KEY</code> in <code className="font-mono">.env.local</code>, then run <code className="font-mono">npm run migrate</code>.</Banner>
-      ) : (
-        <>
-          <AddBoardCard last={boards[boards.length - 1]} clients={staff ? clients : undefined} />
-
-          <Card>
-            <CardHead title="Boards" right={<span className="text-sm text-mute">{boards.length}</span>} />
-            {boards.length === 0 ? (
-              <p className="text-sm text-mute">No boards yet. Use <b>Add board</b> above.</p>
-            ) : (
-              <ul className="divide-y divide-line">
-                {boards.map((b) => <BoardRow key={`${b.boardId}|${b.name}|${b.mqttHost}|${b.mqttPort}|${b.mqttUsername}|${b.hasPassword}|${b.ownerId}`} b={b} clients={staff ? clients : undefined} />)}
-              </ul>
-            )}
-            <p className="mt-4 text-xs text-mute">
-              Each board connects to its own MQTT broker with its own login. The dashboard opens one connection per board.
-              {staff
-                ? " A client sees only the boards given to them; the super admin and sub-admins see every board."
-                : " Only you (and the farm's admins) can see your boards."}
-            </p>
-          </Card>
-        </>
-      )}
-    </main>
+      <div className="px-5 py-5 sm:px-6">{children}</div>
+    </dialog>
   );
 }
 
-/* ---------------- add board ---------------- */
+/* ---------------- add ---------------- */
 
-/**
- * "Add board" card: a button that opens the form in place, then the Config.h steps for the new board.
- * firstBoard: the version shown on /dashboard when no board exists yet (bigger intro, "Open board" at the end).
- */
-export function AddBoardCard({
-  last, firstBoard = false, clients,
+/** The add form, then the Config.h steps for the new board. Mount it when the user asks to add one. */
+function AddBoardFlow({
+  last, clients, models, refresh, onCancel, onAdded, footer,
 }: {
   last?: Pick<BoardView, "mqttHost" | "mqttPort" | "mqttUsername">;
-  firstBoard?: boolean;
-  /** Staff: pick the client who owns it. */
   clients?: Client[];
+  models: ModelOption[];
+  refresh: boolean;
+  onCancel: () => void;
+  onAdded?: (added: boolean) => void;
+  /** Buttons under the Config.h steps once the board is added. */
+  footer: (boardId: string, again: () => void) => ReactNode;
 }) {
   const api = useApi();
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft>(() => newDraft(models, last));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<string | null>(null);   // board ID just added: show its Config.h
-
-  const start = () => {
-    setCreated(null);
-    setError(null);
-    setDraft({
-      boardId: suggestBoardId(), name: "",
-      mqttHost: last?.mqttHost ?? "", mqttPort: String(last?.mqttPort ?? 1883), mqttUsername: last?.mqttUsername ?? "",
-      mqttPassword: "", removePassword: false, ownerId: "",
-    });
-  };
+  const [created, setCreated] = useState<{ boardId: string; folder: string } | null>(null);
 
   async function add(d: Draft) {
     setBusy(true); setError(null);
     const [err] = await api("/api/boards", "POST", {
-      boardId: d.boardId.trim(), name: d.name.trim(), mqttHost: d.mqttHost.trim(), mqttPort: Number(d.mqttPort),
+      boardId: d.boardId.trim(), name: d.name.trim(), modelId: Number(d.modelId), mqttHost: d.mqttHost.trim(), mqttPort: Number(d.mqttPort),
       mqttUsername: d.mqttUsername.trim(), mqttPassword: d.mqttPassword,
       ...(clients ? { ownerId: d.ownerId ? Number(d.ownerId) : null } : {}),
-    }, !firstBoard);
+    }, refresh);
     setBusy(false);
     if (err) { setError(err); return; }
-    setCreated(d.boardId.trim());
-    setDraft(null);
+    setCreated({ boardId: d.boardId.trim(), folder: folderOf(models, d.modelId) });
+    onAdded?.(true);
   }
+
+  const again = () => { setCreated(null); setError(null); setDraft(newDraft(models, last)); onAdded?.(false); };
 
   if (created) {
     return (
-      <Card>
-        <CardHead title="Board added. Now flash it" />
-        <InstallSteps boardId={created} />
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Link href={`/dashboard/${encodeURIComponent(created)}`} className="h-10 rounded-xl bg-brand px-5 text-sm leading-10 font-medium text-brand-ink hover:brightness-110">Open board</Link>
-          <button onClick={start} className="h-10 rounded-xl border border-line px-5 text-sm font-medium hover:bg-surface-2">Add another board</button>
-        </div>
-      </Card>
+      <>
+        <p className="mb-3 font-medium text-ok">Board added. Now flash it:</p>
+        <InstallSteps boardId={created.boardId} folder={created.folder} />
+        <div className="mt-5 flex flex-wrap gap-2">{footer(created.boardId, again)}</div>
+      </>
     );
   }
-
   return (
-    <Card className={firstBoard ? "border-dashed" : ""}>
-      <CardHead title={firstBoard ? "Add your first board" : "Add board"} icon={<BoardIcon />} />
-      {!draft ? (
-        <div className={firstBoard ? "py-2" : ""}>
+    <BoardForm
+      draft={draft} adding clients={clients} models={models} busy={busy} error={error} submitLabel="Add board"
+      onChange={setDraft} onCancel={onCancel} onSubmit={add}
+    />
+  );
+}
+
+const openBoardLink = (id: string) => (
+  <Link href={`/dashboard/${encodeURIComponent(id)}`} className="h-10 rounded-xl bg-brand px-5 text-sm leading-10 font-medium text-brand-ink hover:brightness-110">Open board</Link>
+);
+const anotherButton = (again: () => void) => (
+  <button type="button" onClick={again} className="h-10 rounded-xl border border-line px-5 text-sm font-medium hover:bg-surface-2">Add another board</button>
+);
+
+/** "Add board" popup, opened from the + tile on /dashboard. */
+export function AddBoardDialog({ last, clients, models, onClose }: {
+  last?: Pick<BoardView, "mqttHost" | "mqttPort" | "mqttUsername">; clients?: Client[]; models: ModelOption[]; onClose: () => void;
+}) {
+  const [added, setAdded] = useState(false);
+  return (
+    <Modal title={added ? "Board added" : "Add board"} onClose={onClose}>
+      {!added && <p className="mb-4 text-sm text-mute">Give a new ESP32 its own board ID and MQTT login.</p>}
+      <AddBoardFlow
+        last={last} clients={clients} models={models} refresh onCancel={onClose} onAdded={setAdded}
+        footer={(id, again) => (
+          <>
+            {openBoardLink(id)}
+            {anotherButton(again)}
+            <button type="button" onClick={onClose} className="h-10 rounded-xl px-5 text-sm font-medium text-mute hover:bg-surface-2">Done</button>
+          </>
+        )}
+      />
+    </Modal>
+  );
+}
+
+/** Card shown on /dashboard when the account has no board yet: a button that opens the form in place. */
+export function AddBoardCard({ clients, models }: { clients?: Client[]; models: ModelOption[] }) {
+  const [started, setStarted] = useState(false);
+  return (
+    <Card className="border-dashed">
+      <CardHead title="Add your first board" icon={<BoardIcon />} />
+      {!started ? (
+        <div className="py-2">
           <p className="text-sm text-mute">
-            {firstBoard
-              ? "No ESP32 board is connected yet. Add a board here: you get a board ID and the Config.h lines to flash, then it shows up on this page."
-              : "Give a new ESP32 its own board ID and MQTT login."}
+            No ESP32 board is connected yet. Add a board here: you get a board ID and the Config.h lines to flash, then it shows up on this page.
           </p>
-          <button onClick={start} className="mt-4 h-11 rounded-xl bg-brand px-6 font-medium text-brand-ink hover:brightness-110">+ Add board</button>
+          <button onClick={() => setStarted(true)} className="mt-4 h-11 rounded-xl bg-brand px-6 font-medium text-brand-ink hover:brightness-110">+ Add board</button>
         </div>
       ) : (
-        <BoardForm
-          draft={draft}
-          adding
-          clients={clients}
-          busy={busy}
-          error={error}
-          submitLabel="Add board"
-          onChange={setDraft}
-          onCancel={() => { setDraft(null); setError(null); }}
-          onSubmit={add}
+        // No refresh: the page would swap this card for the board list before the Config.h steps are read
+        <AddBoardFlow
+          clients={clients} models={models} refresh={false} onCancel={() => setStarted(false)}
+          footer={(id, again) => <>{openBoardLink(id)}{anotherButton(again)}</>}
         />
       )}
     </Card>
+  );
+}
+
+/* ---------------- edit / Config.h / delete ---------------- */
+
+/** "Edit board" popup from the ⋮ menu. */
+export function EditBoardDialog({ b, clients, models, onClose }: { b: ManagedBoard; clients?: Client[]; models: ModelOption[]; onClose: () => void }) {
+  const api = useApi();
+  const [d, setD] = useState<Draft>({
+    boardId: b.boardId, name: b.name, modelId: b.modelId ? String(b.modelId) : "", mqttHost: b.mqttHost, mqttPort: String(b.mqttPort), mqttUsername: b.mqttUsername,
+    mqttPassword: "", removePassword: false, ownerId: b.ownerId ? String(b.ownerId) : "",
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save(x: Draft) {
+    setBusy(true); setError(null);
+    const [err] = await api(`/api/boards/${encodeURIComponent(b.boardId)}`, "PATCH", {
+      name: x.name.trim(), modelId: Number(x.modelId), mqttHost: x.mqttHost.trim(), mqttPort: Number(x.mqttPort), mqttUsername: x.mqttUsername.trim(),
+      mqttPassword: x.removePassword ? null : x.mqttPassword,
+      ...(clients ? { ownerId: x.ownerId ? Number(x.ownerId) : null } : {}),
+    });
+    setBusy(false);
+    if (err) setError(err);
+    else onClose();
+  }
+
+  return (
+    <Modal title={`Edit ${b.name}`} onClose={onClose} locked={busy}>
+      <p className="mb-4 text-xs text-mute">
+        Board ID <code className="font-mono text-ink">{b.boardId}</code> can&apos;t change, it is flashed into the ESP32.
+        If you change the MQTT settings or the model here, change Config.h and re-flash too (each model has its own firmware folder).
+      </p>
+      <BoardForm
+        draft={d} clients={clients} models={models} currentModelId={b.modelId} busy={busy} error={error} hasPassword={b.hasPassword} submitLabel="Save changes"
+        onChange={setD} onCancel={onClose} onSubmit={save}
+      />
+    </Modal>
+  );
+}
+
+/** "Config.h" popup from the ⋮ menu. */
+export function ConfigDialog({ boardId, name, modelCode, onClose }: { boardId: string; name: string; modelCode: string | null; onClose: () => void }) {
+  return (
+    <Modal title={`Config.h · ${name}`} onClose={onClose}>
+      <InstallSteps boardId={boardId} folder={firmwareFolder(modelCode ?? "m1")} />
+    </Modal>
+  );
+}
+
+/** "Delete board" confirm popup from the ⋮ menu. */
+export function DeleteBoardDialog({ boardId, name, onClose }: { boardId: string; name: string; onClose: () => void }) {
+  const api = useApi();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function remove() {
+    setBusy(true); setError(null);
+    const [err] = await api(`/api/boards/${encodeURIComponent(boardId)}`, "DELETE");
+    setBusy(false);
+    if (err) setError(err);
+    else onClose();
+  }
+
+  return (
+    <AlertDialog
+      open
+      icon={busy ? "loading" : error ? "error" : "warning"}
+      title={busy ? "Deleting…" : error ? "Delete failed" : "Delete this board?"}
+      onDismiss={onClose}
+      dismissable={!busy}
+      actions={busy ? null : (
+        <>
+          <AlertButton onClick={onClose} autoFocus>Cancel</AlertButton>
+          <AlertButton tone="danger" onClick={remove}>{error ? "Try again" : "Yes, delete"}</AlertButton>
+        </>
+      )}
+    >
+      {error ?? <><b className="text-ink">{name}</b> (<code className="font-mono">{boardId}</code>) is removed from the dashboard. The ESP32 keeps running, but nobody sees or controls it here any more.</>}
+    </AlertDialog>
   );
 }
 
@@ -189,11 +301,14 @@ function Field({ label, hint, children, className = "" }: { label: string; hint?
 }
 
 function BoardForm({
-  draft: d, adding, clients, busy, error, submitLabel, hasPassword, onChange, onCancel, onSubmit,
+  draft: d, adding, clients, models, currentModelId, busy, error, submitLabel, hasPassword, onChange, onCancel, onSubmit,
 }: {
   draft: Draft;
   adding?: boolean;
   clients?: Client[];
+  models: ModelOption[];
+  /** Edit: the board's model now (still offered if it was retired since). */
+  currentModelId?: number | null;
   busy: boolean;
   error: string | null;
   submitLabel: string;
@@ -203,8 +318,10 @@ function BoardForm({
   onSubmit: (d: Draft) => void;
 }) {
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
-    onChange({ ...d, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+    onChange({ ...d, [k]: e.target.type === "checkbox" ? (e.target as HTMLInputElement).checked : e.target.value });
   const invalid = draftError(d, !!adding);
+  const offered = models.filter((m) => m.active || m.id === currentModelId);
+  const picked = models.find((m) => String(m.id) === d.modelId);
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (!invalid) onSubmit(d); }} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -216,8 +333,20 @@ function BoardForm({
           </span>
         </Field>
       )}
-      <Field label="Board name" className={adding ? "" : "sm:col-span-2"}>
+      <Field label="Board name">
         <input value={d.name} onChange={set("name")} maxLength={BOARD_NAME_MAX} placeholder="North field" className={inputCls} />
+      </Field>
+      <Field
+        label="Board model (version)"
+        className={adding ? "sm:col-span-2" : ""}
+        hint={picked
+          ? <>{picked.description ? `${picked.description} · ` : ""}firmware <code className="font-mono">{firmwareFolder(picked.code)}</code>{!picked.active && " · retired model"}</>
+          : offered.length ? "Same as BOARD_MODEL in the firmware's Config.h." : "No board models yet. Ask the super admin to add one."}
+      >
+        <select value={d.modelId} onChange={set("modelId")} required className={inputCls}>
+          <option value="" disabled>Pick a model…</option>
+          {offered.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.code}){m.active ? "" : " · retired"}</option>)}
+        </select>
       </Field>
       <Field label="MQTT broker (IP or host name)">
         <input value={d.mqttHost} onChange={set("mqttHost")} placeholder="192.168.29.137" autoComplete="off" spellCheck={false} className={inputCls} />
@@ -267,13 +396,13 @@ function BoardForm({
 
 /* ---------------- Config.h ---------------- */
 
-function InstallSteps({ boardId }: { boardId: string }) {
+function InstallSteps({ boardId, folder }: { boardId: string; folder: string }) {
   return (
     <ol className="list-decimal space-y-3 pl-5 text-sm">
-      <li>Open <code className="font-mono">AJ-Farm-Pilot/src/config/Config.h</code> and replace the <code className="font-mono">BOARD_ID</code> and <code className="font-mono">MQTT_*</code> lines with:
+      <li>Open <code className="font-mono">{folder}/src/config/Config.h</code> (the firmware for this board&apos;s model) and replace the <code className="font-mono">BOARD_ID</code> and <code className="font-mono">MQTT_*</code> lines with:
         <ConfigSnippet boardId={boardId} />
       </li>
-      <li>Upload the firmware to this ESP32. When it connects, it shows as <b>Online</b> here.</li>
+      <li>Upload the firmware to this ESP32. When it connects, it shows as <b>Online</b> on the boards page.</li>
       <li>Each board needs its own <code className="font-mono">BOARD_ID</code>. Two boards with the same ID control each other&apos;s relays.</li>
     </ol>
   );
@@ -313,88 +442,5 @@ function ConfigSnippet({ boardId }: { boardId: string }) {
         <button type="button" onClick={() => setSnippet(null)} className="h-9 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2">Hide</button>
       </div>
     </div>
-  );
-}
-
-/* ---------------- one board ---------------- */
-
-function BoardRow({ b, clients }: { b: Row; clients?: Client[] }) {
-  const api = useApi();
-  const [open, setOpen] = useState<"edit" | "config" | null>(null);
-  const toDraft = (): Draft => ({
-    boardId: b.boardId, name: b.name, mqttHost: b.mqttHost, mqttPort: String(b.mqttPort), mqttUsername: b.mqttUsername,
-    mqttPassword: "", removePassword: false, ownerId: b.ownerId ? String(b.ownerId) : "",
-  });
-  const [d, setD] = useState<Draft>(toDraft);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const url = `/api/boards/${encodeURIComponent(b.boardId)}`;
-
-  async function save(x: Draft) {
-    setBusy(true); setError(null);
-    const [err] = await api(url, "PATCH", {
-      name: x.name.trim(), mqttHost: x.mqttHost.trim(), mqttPort: Number(x.mqttPort), mqttUsername: x.mqttUsername.trim(),
-      mqttPassword: x.removePassword ? null : x.mqttPassword,
-      ...(clients ? { ownerId: x.ownerId ? Number(x.ownerId) : null } : {}),
-    });
-    setBusy(false);
-    if (err) setError(err);
-    else setOpen(null);
-  }
-
-  async function remove() {
-    if (!confirm(`Delete board "${b.name}" (${b.boardId})? The ESP32 keeps running, but the dashboard stops showing it.`)) return;
-    setBusy(true); setError(null);
-    const [err] = await api(url, "DELETE");
-    setBusy(false);
-    if (err) setError(err);
-  }
-
-  return (
-    <li className="py-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <Dot tone={liveTone(b.live)} big />
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{b.name} <span className="font-mono text-xs font-normal text-mute">{b.boardId}</span></p>
-          <p className="truncate text-xs text-mute">
-            {liveLabel(b.live)} · {b.mqttHost}:{b.mqttPort}{b.mqttUsername ? ` · user ${b.mqttUsername}` : " · no login"}
-            {clients && <> · {b.ownerName ? <>client <b className="font-medium text-ink">{b.ownerName}</b></> : "no client"}</>}
-          </p>
-        </div>
-        <Pill tone={liveTone(b.live)}>{liveLabel(b.live)}</Pill>
-        <Link href={`/dashboard/${encodeURIComponent(b.boardId)}`} className="h-9 rounded-lg border border-line px-3 text-sm leading-9 font-medium hover:bg-surface-2">Open</Link>
-        <button onClick={() => setOpen(open === "config" ? null : "config")} className="h-9 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2">Config.h</button>
-        <button onClick={() => { setD(toDraft()); setError(null); setOpen(open === "edit" ? null : "edit"); }} className="h-9 rounded-lg border border-line px-3 text-sm font-medium hover:bg-surface-2">
-          {open === "edit" ? "Close" : "Edit"}
-        </button>
-      </div>
-
-      {open === "config" && (
-        <div className="mt-3 rounded-2xl bg-surface-2/60 p-4">
-          <InstallSteps boardId={b.boardId} />
-        </div>
-      )}
-
-      {open === "edit" && (
-        <div className="mt-3 rounded-2xl bg-surface-2/60 p-4">
-          <BoardForm
-            draft={d}
-            clients={clients}
-            busy={busy}
-            error={error}
-            hasPassword={b.hasPassword}
-            submitLabel="Save changes"
-            onChange={setD}
-            onCancel={() => setOpen(null)}
-            onSubmit={save}
-          />
-          <p className="mt-3 text-xs text-mute">The board ID can&apos;t change, it is flashed into the ESP32. If you change the MQTT settings here, change them in Config.h and re-flash too.</p>
-          <button onClick={remove} disabled={busy} className="mt-3 h-10 rounded-xl border border-bad/40 px-4 text-sm font-medium text-bad hover:bg-bad/10 disabled:opacity-40">
-            Delete board
-          </button>
-        </div>
-      )}
-      {open !== "edit" && error && <p role="alert" className="mt-2 text-sm text-bad">{error}</p>}
-    </li>
   );
 }

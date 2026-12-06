@@ -15,6 +15,7 @@ void AutomationService::begin() {
     else if (saved.length()) LOG("AUTO", "Saved settings unreadable (%s), using defaults", err.c_str());
   }
   _tank.calibrate(_s.tankEmptyCm, _s.tankFullCm, _s.tankLitres);
+  _soil.calibrate(_s.soilDryMv, _s.soilWetMv);
   LOG("AUTO", "%s", serialize(_s).c_str());
 }
 
@@ -39,6 +40,7 @@ void AutomationService::apply(Channel& c, bool& want, String& block) {
 
   bool useSensor = c.sensor == WaterSensor::Tank;
   int level = useSensor ? _tank.percent() : -1;   // -1 = no reading / sensor not used
+  int moist = c.soil ? _soil.percent() : -1;      // -1 = no reading / soil sensor not used
 
   if (c.restUntil && (long)(millis() - c.restUntil) >= 0) c.restUntil = 0;
   // Max run time: stop and rest
@@ -46,6 +48,7 @@ void AutomationService::apply(Channel& c, bool& want, String& block) {
     c.restUntil = millis() + c.restMin * 60000UL;
     if (!c.restUntil) c.restUntil = 1;
     c.levelWant = false;
+    c.soilWant = false;
     LOG("AUTO", "Ch %u ran %u min - resting %u min", c.id, c.maxRunMin, c.restMin);
   }
 
@@ -63,8 +66,31 @@ void AutomationService::apply(Channel& c, bool& want, String& block) {
     c.levelWant = false;
   }
 
+  if (c.mode == ChannelMode::Moisture) {
+    if (moist < 0) {
+      c.soilWant = false;
+      want = false;
+      block = _psActive && !_s.bypass ? "power-saving" : "no-soil-sensor";
+      return;
+    }
+    if (moist <= c.soilDry) c.soilWant = true;
+    if (moist >= c.soilWet) c.soilWant = false;
+    want = c.soilWant;
+  } else {
+    c.soilWant = false;
+  }
+
+  // Schedule: skip watering while the soil is wet (with hysteresis so it does not flap)
+  if (c.mode == ChannelMode::Schedule && moist >= 0) {
+    if (moist >= c.soilWet) c.soilHeld = true;
+    else if (moist + SOIL_HYST <= c.soilWet) c.soilHeld = false;
+  } else {
+    c.soilHeld = false;
+  }
+
   if (!_s.bypass && level >= 0 && c.highStop < 100 && level >= c.highStop) block = "tank-full";
   else if (!_s.bypass && level >= 0 && c.lowStop && level < c.lowStop) block = "tank-empty";
+  else if (!_s.bypass && want && c.soilHeld) block = "soil-wet";
   else if (c.restUntil) block = "rest";
 
   if (_psActive && !_s.bypass) block = "power-saving";   // most important reason wins
@@ -77,6 +103,7 @@ bool AutomationService::configure(const String& payload, String& err) {
   if (!parse(payload, s, err)) return false;
   _s = s;
   _tank.calibrate(_s.tankEmptyCm, _s.tankFullCm, _s.tankLitres);
+  _soil.calibrate(_s.soilDryMv, _s.soilWetMv);
   save();
   loop();
   LOG("AUTO", "Configured: %s", serialize(_s).c_str());
@@ -118,6 +145,10 @@ bool AutomationService::parse(const String& payload, AutoSettings& s, String& er
     else if (k == "tankEmpty") ok = cm(s.tankEmptyCm);
     else if (k == "tankFull") ok = cm(s.tankFullCm);
     else if (k == "bypass") s.bypass = v != 0;
+    else if (k == "soilDryMv" || k == "soilWetMv") {
+      if (v < 0 || v > 3300) { err = k + " must be 0-3300"; return false; }
+      (k == "soilDryMv" ? s.soilDryMv : s.soilWetMv) = v;
+    }
     else if (k == "tankL") {
       if (v < 0 || v > 1000000) { err = "tankL out of range"; return false; }
       s.tankLitres = v;
@@ -126,13 +157,14 @@ bool AutomationService::parse(const String& payload, AutoSettings& s, String& er
   }
   if (s.psResume < s.psLimit) { err = "psResume must be >= psLimit"; return false; }
   if (s.tankFullCm >= s.tankEmptyCm) { err = "tankFull must be smaller than tankEmpty"; return false; }
+  if (abs((int)s.soilDryMv - (int)s.soilWetMv) < 200) { err = "soilDryMv and soilWetMv must be at least 200 mV apart"; return false; }
   return true;
 }
 
 String AutomationService::serialize(const AutoSettings& s) const {
   return "ps=" + String(s.psEnabled ? 1 : 0) + ";psLimit=" + String(s.psLimit) + ";psResume=" + String(s.psResume) +
          ";tankEmpty=" + String(s.tankEmptyCm) + ";tankFull=" + String(s.tankFullCm) + ";tankL=" + String(s.tankLitres) +
-         ";bypass=" + String(s.bypass ? 1 : 0);
+         ";bypass=" + String(s.bypass ? 1 : 0) + ";soilDryMv=" + String(s.soilDryMv) + ";soilWetMv=" + String(s.soilWetMv);
 }
 
 void AutomationService::save() {
@@ -149,6 +181,7 @@ String AutomationService::toJson() const {
        ",\"limit\":" + String(_s.psLimit) + ",\"resume\":" + String(_s.psResume) + "},";
   j += "\"tank\":{\"emptyCm\":" + String(_s.tankEmptyCm) + ",\"fullCm\":" + String(_s.tankFullCm) +
        ",\"litres\":" + String(_s.tankLitres) + "},";
+  j += "\"soil\":{\"dryMv\":" + String(_s.soilDryMv) + ",\"wetMv\":" + String(_s.soilWetMv) + "},";
   j += "\"bypass\":" + String(_s.bypass ? "true" : "false");
   j += "}";
   return j;

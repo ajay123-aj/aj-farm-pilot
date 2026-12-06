@@ -7,8 +7,8 @@ export const MQTT_PASSWORD_MAX = 128;
 
 const BOARD_ID_RE = /^[a-z0-9][a-z0-9-]{2,31}$/;
 const HOST_RE = /^[A-Za-z0-9.-]{1,253}$/;
-/** Names used by other dashboard pages (/dashboard/users, /dashboard/boards). */
-const RESERVED = new Set(["users", "boards", "new"]);
+/** Names used by other dashboard pages (/dashboard/users, /dashboard/models, /dashboard/leads...). */
+const RESERVED = new Set(["users", "boards", "new", "models", "leads", "activity"]);
 
 /**
  * @param {string} boardId

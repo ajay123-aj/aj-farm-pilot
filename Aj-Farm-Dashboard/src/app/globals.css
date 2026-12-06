@@ -176,3 +176,7 @@ dialog.alert-pop[open]::backdrop { animation: alert-fade .25s ease-out; }
   .alert-draw-x path, .alert-mark { animation: none; }
   .alert-spin { animation-duration: 3s; }
 }
+
+/* Scrollable strips without a visible scrollbar (main-page hero slider) */
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }

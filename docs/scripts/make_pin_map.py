@@ -1,9 +1,9 @@
 """
-AJ Farm Pilot - ESP32 pin map PDF.
+AJ Farm Pilot M1 - ESP32 pin map PDF (board model M1).
 
-    python docs/scripts/make_pin_map.py            -> docs/AJ-Farm-Pilot-ESP32-Pin-Map.pdf
+    python docs/scripts/make_pin_map.py            -> docs/AJ-Farm-Pilot-M1-ESP32-Pin-Map.pdf
 
-Reads AJ-Farm-Pilot/src/config/Config.h and REFUSES to build if a GPIO used there is not
+Reads AJ-Farm-Pilot-M1/src/config/Config.h and REFUSES to build if a GPIO used there is not
 documented in USE below (or USE documents a pin Config.h no longer uses). So when a feature adds,
 moves or removes a pin: edit Config.h, then update USE + the group tables here, then re-run.
 The Config.h snippet on page 3 and the firmware version are taken from Config.h automatically.
@@ -19,8 +19,8 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from reportlab.graphics.shapes import Drawing, Rect, String, Line, Circle
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "AJ-Farm-Pilot" / "src" / "config" / "Config.h"
-OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "AJ-Farm-Pilot-ESP32-Pin-Map.pdf"
+CONFIG = ROOT / "AJ-Farm-Pilot-M1" / "src" / "config" / "Config.h"
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "AJ-Farm-Pilot-M1-ESP32-Pin-Map.pdf"
 
 CFG = CONFIG.read_text(encoding="utf-8")
 FW = re.search(r'#define\s+FIRMWARE_VERSION\s+"([^"]+)"', CFG).group(1)
@@ -40,7 +40,7 @@ def config_pins():
 
 def config_snippet():
     """The pin-related #define lines, as they are in Config.h."""
-    keep = ("CHANNEL_COUNT", "CHANNEL_PINS", "CHANNEL_DRIP_ID", "CHANNEL_FILL_ID", "RELAY_ACTIVE_LOW", "PIN_")
+    keep = ("CHANNEL_COUNT", "CHANNEL_PINS", "CHANNEL_KINDS", "RELAY_ATTACHED", "RELAY_ACTIVE_LOW", "PIN_")
     lines = [ln.rstrip() for ln in CFG.splitlines() if ln.startswith("#define") and ln.split()[1].startswith(keep)]
     return "\n".join(re.sub(r"\s{2,}", "  ", ln) for ln in lines)
 W = A4[0] - 2 * 18 * mm
@@ -126,6 +126,7 @@ RIGHT = ["23", "22", "TX/1", "RX/3", "21", "19", "18", "5", "17", "16", "4", "2"
 
 USE = {
     "VP/36": ("sensor", "Tank ECHO (via 1k/2k)"),
+    "VN/39": ("sensor", "Soil moisture AOUT"),
     "34": ("sensor", "Battery V (100k/22k)"),
     "35": ("sensor", "Light / mains ZMPT101B"),
     "25": ("light", "Light 2  (relay A IN2)"),
@@ -136,10 +137,12 @@ USE = {
     "23": ("light", "Light 1  (relay A IN1)"),
     "19": ("led", "MQTT LED"),
     "18": ("led", "WiFi LED"),
-    "17": ("pump", "Tank-fill pump (relay B IN2)"),
-    "16": ("pump", "Drip pump (relay B IN1)"),
+    "17": ("pump", "Pump 2  (relay B IN2)"),
+    "16": ("pump", "Pump 1  (relay B IN1)"),
+    "32": ("pump", "Pump 3  (relay B IN3)"),
+    "33": ("pump", "Pump 4  (relay B IN4)"),
     "4": ("sensor", "Tank TRIG (JSN-SR04T)"),
-    "3V3": ("power", "3.3 V -> ZMPT101B VCC"),
+    "3V3": ("power", "3.3 V -> ZMPT + soil VCC"),
     "EN": ("avoid", "reset button"),
     "TX/1": ("avoid", "USB serial - don't use"),
     "RX/3": ("avoid", "USB serial - don't use"),
@@ -243,7 +246,7 @@ def led_diag():
     d.add(Line(340, 18, 45, 18, strokeColor=G["gnd"], strokeWidth=1.6))
     d.add(Line(45, 18, 45, 30, strokeColor=G["gnd"], strokeWidth=1.6))
     d.add(String(190, 8, "GND (common)", textAnchor="middle", fontSize=7.5, fillColor=INK))
-    d.add(String(360, 62, "RELAY_ACTIVE_LOW = false", fontName="Courier-Bold", fontSize=8, fillColor=GREEN))
+    d.add(String(360, 62, "RELAY_ATTACHED = false", fontName="Courier-Bold", fontSize=8, fillColor=GREEN))
     d.add(String(360, 50, "status ON -> pin HIGH -> LED on", fontSize=7.5, fillColor=INK))
     return d
 
@@ -265,7 +268,7 @@ def relay_diag():
     d.add(String(345, 46, "Light: 230 V phase (L) through COM-NO", fontSize=7.5, fillColor=INK))
     d.add(String(345, 34, "Drip: COM-NO drives 40 A auto relay coil", fontSize=7.5, fillColor=INK))
     d.add(String(345, 22, "Fill: COM-NO drives 230 V contactor coil", fontSize=7.5, fillColor=INK))
-    d.add(String(345, 72, "RELAY_ACTIVE_LOW = true", fontName="Courier-Bold", fontSize=8, fillColor=colors.HexColor("#c2392f")))
+    d.add(String(345, 72, "RELAY_ATTACHED = true", fontName="Courier-Bold", fontSize=8, fillColor=colors.HexColor("#c2392f")))
     d.add(String(345, 60, "status ON -> pin LOW -> relay clicks ON", fontSize=7.5, fillColor=INK))
     return d
 
@@ -276,15 +279,15 @@ def on_page(c, doc):
     c.rect(0, A4[1] - 8, A4[0], 8, fill=1, stroke=0)
     c.setFont("Helvetica", 7.5)
     c.setFillColor(MUTED)
-    c.drawString(18 * mm, 10 * mm, f"AJ Farm Pilot - ESP32 pin map (firmware {FW})")
+    c.drawString(18 * mm, 10 * mm, f"AJ Farm Pilot M1 - ESP32 pin map (firmware {FW})")
     c.drawRightString(A4[0] - 18 * mm, 10 * mm, f"Page {doc.page}")
     c.restoreState()
 
 
 story = [
-    Paragraph("AJ Farm Pilot - ESP32 Pin Map", H1),
+    Paragraph("AJ Farm Pilot M1 - ESP32 Pin Map", H1),
     Paragraph(f"Every ESP32 pin used by firmware {FW}: status LEDs, light relays, pump relays, sensors and power. "
-              "Pin numbers match <font face='Courier'>AJ-Farm-Pilot/src/config/Config.h</font>. Board: ESP32 WROOM-32, 30-pin DevKit.", P),
+              "Pin numbers match <font face='Courier'>AJ-Farm-Pilot-M1/src/config/Config.h</font>. Board: ESP32 WROOM-32, 30-pin DevKit.", P),
     Spacer(1, 6),
     board(),
     Spacer(1, 4),
@@ -308,29 +311,41 @@ story += [
         ["26", "Light 3 (channel 3)", "Relay A IN3", "Lights section, manual / schedule"],
         ["27", "Light 4 (channel 4)", "Relay A IN4", "Lights section, manual / schedule"],
     ], w4),
-    group_table("Pumps - relay module B (2 ch)", G["pump"], [
+    group_table("Pumps - relay module B (4 ch)", G["pump"], [
         ["GPIO", "Output", "Connect to", "Dashboard / safety"],
-        ["16", "Drip pump (channel 5)", "Relay B IN1 -> 40 A auto relay -> Agriansh 12 V pump",
-         "Manual / schedule. Off when tank &lt; dry-run % or power saving"],
-        ["17", "Tank-fill pump (channel 6)", "Relay B IN2 -> 230 V contactor -> well motor",
-         "Manual / schedule / level. Stops when tank full, max run time, power saving"],
+        ["16", "Pump 1 (channel 5)", "Relay B IN1 -> 40 A auto relay -> Agriansh 12 V pump",
+         "Factory: tank sensor, won't run below 10 % (drip)"],
+        ["17", "Pump 2 (channel 6)", "Relay B IN2 -> 230 V contactor -> well motor",
+         "Factory: tank sensor, stops at 95 %, max run 60 min (tank fill)"],
+        ["32", "Pump 3 (channel 7)", "Relay B IN3 -> pump relay / contactor",
+         "Factory: no water sensor"],
+        ["33", "Pump 4 (channel 8)", "Relay B IN4 -> pump relay / contactor",
+         "Factory: no water sensor"],
     ], w4),
+    Paragraph("Any pump can use the tank water sensor: on the dashboard open the pump's settings, pick "
+              "Water sensor = Tank level sensor and set that pump's own limits (don't run below %, stop at %, "
+              "auto-by-level start %, max run). Each pump keeps its own settings. The last column is the "
+              "factory setup. Any pump can also use the soil moisture sensor (GPIO 39): skip scheduled watering "
+              "while the soil is wet, or Auto by moisture (water when dry %, stop at wet %). All pumps stop in power saving.", SM),
+    Spacer(1, 8),
     group_table("Sensors", G["sensor"], [
         ["GPIO", "Sensor", "Connect to", "Notes"],
         ["4", "JSN-SR04T Trig", "Sensor board Trig", "Output, 3.3 V trigger is enough"],
         ["36 (VP)", "JSN-SR04T Echo", "Echo -> 1k -> GPIO 36 ; GPIO 36 -> 2k -> GND", "Input only. Echo is 5 V: the divider makes it ~3.3 V"],
         ["35", "ZMPT101B OUT (light / mains)", "Module OUT ; module VCC -> 3V3 ; GND -> GND", "ADC1. Light ON above 60 mV RMS"],
         ["34", "Battery voltage", "Batt+ -> 100k -> GPIO 34 ; GPIO 34 -> 22k -> GND (+100 nF)", "ADC1. 14.7 V -> 2.65 V on the pin"],
+        ["39 (VN)", "Soil moisture (capacitive v1.2 / v2.0)", "AOUT -> GPIO 39 ; VCC -> 3V3 ; GND -> GND ; GPIO 39 -> 100k -> GND",
+         "ADC1, input only. Power it from 3.3 V. The 100k makes 'no sensor' read 0 V. Calibrate dry / wet on the dashboard"],
     ], w4),
     group_table("Power", G["power"], [
         ["Pin", "Use", "Connect to", "Notes"],
         ["VIN (5V)", "Board supply", "Buck converter 5 V out", "Set the buck to 5.1 V before connecting"],
-        ["3V3", "3.3 V out", "ZMPT101B VCC", "Max ~500 mA total from the board regulator"],
+        ["3V3", "3.3 V out", "ZMPT101B VCC, soil moisture sensor VCC", "Max ~500 mA total from the board regulator"],
         ["GND", "Common ground", "Buck GND, relay GND, all sensor GND, battery -", "Everything must share one ground"],
     ], w4),
 ]
 
-story += [
+story += [KeepTogether([
     Paragraph("2. Pins not to use", H2),
     table([
         ["GPIO", "Why"],
@@ -341,8 +356,8 @@ story += [
         ["34, 35, 36, 39", "Input only - fine for sensors, can't drive a relay or LED"],
     ], [120, W - 120]),
     Spacer(1, 4),
-    Paragraph("Free pins for later: 13, 14, 21, 22, 32, 33, 39 (21/22 = I2C if you add a display or current sensor; 32/33 = ADC1).", SM),
-]
+    Paragraph("Free pins for later: 13, 14, 21, 22 (21/22 = I2C if you add a display or current sensor). All ADC1 inputs are now used.", SM),
+])]
 
 story += [
     PageBreak(),
@@ -353,7 +368,7 @@ story += [
     Paragraph("When the Electrobot relay modules are connected:", P),
     relay_diag(),
     Spacer(1, 6),
-    note("<b>Change <font face='Courier'>RELAY_ACTIVE_LOW</font> before connecting relays.</b> The Electrobot relay board switches ON "
+    note("<b>Change <font face='Courier'>RELAY_ATTACHED</font> before connecting relays.</b> The Electrobot relay board switches ON "
          "when its input is LOW. Leaving it on <font face='Courier'>false</font> with relays connected runs everything backwards: "
          "lights and pumps ON when the dashboard shows OFF. Set it to <font face='Courier'>true</font> and upload again.",
          RED_L, colors.HexColor("#c2392f")),
@@ -368,11 +383,12 @@ for i, s in enumerate([
     "Toggle each light and pump on the dashboard - the matching LED / relay follows.",
     "Light card shows ON with mains connected to the ZMPT101B and OFF when unplugged.",
     "Tank card shows a distance; hold your hand 30-50 cm under the sensor to test.",
+    "Soil card shows mV: note it in dry soil (or air) and in a glass of water, enter both under Water settings -> Soil moisture.",
     "Battery card voltage matches a multimeter on the battery (else set BATTERY_CALIBRATION).",
 ]):
     story.append(Paragraph(f"{i + 1}. {s}", P))
 
 doc = SimpleDocTemplate(str(OUT), pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
-                        title="AJ Farm Pilot - ESP32 Pin Map", author="AJ Farm Pilot")
+                        title="AJ Farm Pilot M1 - ESP32 Pin Map", author="AJ Farm Pilot")
 doc.build(story, onFirstPage=on_page, onLaterPages=on_page)
 print(f"ok - {OUT}")
