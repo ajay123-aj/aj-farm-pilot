@@ -144,23 +144,23 @@ function Hero() {
             <p className="inline-flex items-center gap-2 rounded-full bg-white/12 px-3 py-1 text-xs font-medium backdrop-blur-sm">
               <span className="pulse-dot h-2 w-2 rounded-full bg-[#8cf0b0]" /> Live farm control
             </p>
-            <h1 className="mt-3 text-[2.1rem] font-semibold leading-[1.05] tracking-tight sm:mt-4 sm:text-5xl xl:text-6xl">
-              <span className="mb-2 block text-sm font-medium tracking-normal text-[#b8f0c8] sm:mb-3 sm:text-lg">Smart farm automation &amp; mobile pump controller</span>
+            <h1 className="mt-3 text-[2.1rem] font-semibold leading-[1.05] tracking-tight sm:mt-4 sm:text-[2.6rem] xl:text-5xl">
+              <span className="mb-2 block text-sm font-medium tracking-normal text-[#b8f0c8] sm:mb-3 sm:text-base">Smart farm automation &amp; mobile pump controller</span>
               Your whole farm,<br />in your pocket.
             </h1>
             <p className={heroText}>
-              Switch farm lights, run water pumps and borewell motors, water only when the soil is dry,
-              keep the tank full automatically and know the moment the power goes. Every farm you own on one simple screen, from any phone.
+              Switch lights, run pumps and borewell motors, water only when the soil is dry and know
+              the moment the power goes. All your farms on one screen, from any phone.
             </p>
             <div className={heroActions}>
               <Link href="/signup" className={heroBtn}>Create an account</Link>
               <Link href="/login" className={heroBtn2}>Sign in<span className="hidden sm:inline">&nbsp;to your farm</span></Link>
             </div>
-            <ul className="mt-6 hidden flex-wrap gap-x-6 gap-y-2 text-sm text-white/80 sm:flex">
+            <ul className="mt-5 hidden max-w-xl grid-cols-2 gap-x-6 gap-y-1.5 text-sm text-white/80 sm:grid">
               <li>✓ Works on any phone</li>
-              <li>✓ Schedules run even offline</li>
-              <li>✓ Each pump guarded by the tank sensor</li>
-              <li>✓ Waters only when the soil is dry</li>
+              <li>✓ Runs even offline</li>
+              <li>✓ Pumps guarded by the tank</li>
+              <li>✓ Waters only dry soil</li>
             </ul>
           </Slide>
 
@@ -179,10 +179,10 @@ function Hero() {
             }
           >
             <HeroChip>All in one · Model M1</HeroChip>
-            <h2 className={heroTitle}>AJ Farm Pilot M1: the whole system, ready to install</h2>
+            <h2 className={heroTitle}>AJ Farm Pilot M1, ready to install</h2>
             <p className={heroText}>
-              The controller and all its sensors in one product from our team, tested and set up to show on your
-              dashboard as soon as it is powered on. No parts to hunt for, no wiring to work out.
+              The controller and all its sensors in one tested product. It shows on your dashboard as soon
+              as it is powered on, with no wiring to work out.
             </p>
             <HeroBullets items={KIT_INCLUDES.map(([t]) => t)} />
             <div className={heroActions}>
@@ -212,11 +212,11 @@ function Hero() {
 
 const heroBtn = "inline-flex h-11 items-center justify-center whitespace-nowrap rounded-xl bg-white px-3 text-sm font-semibold text-[#14532d] shadow-lg transition hover:brightness-95 sm:h-12 sm:px-6 sm:text-base";
 const heroBtn2 = "inline-flex h-11 items-center justify-center whitespace-nowrap rounded-xl border border-white/35 px-3 text-sm font-semibold transition hover:bg-white/10 sm:h-12 sm:px-6 sm:text-base";
-const heroTitle = "mt-3 text-[1.7rem] font-semibold leading-[1.1] tracking-tight sm:mt-4 sm:text-4xl xl:text-5xl";
+const heroTitle = "mt-3 text-[1.7rem] font-semibold leading-[1.1] tracking-tight sm:mt-4 sm:text-[2rem] xl:text-[2.5rem]";
 /** Phone: 3 lines at most, so the picture still fits on the screen. */
-const heroText = "mt-3 line-clamp-3 max-w-xl text-[15px] leading-relaxed text-white/85 sm:mt-5 sm:line-clamp-none sm:text-lg";
+const heroText = "mt-3 line-clamp-3 max-w-xl text-[15px] leading-relaxed text-white/85 sm:mt-4 sm:line-clamp-none sm:text-base";
 /** Phone: the two buttons side by side, same width. */
-const heroActions = "mt-5 grid grid-cols-2 gap-2 sm:mt-8 sm:flex sm:flex-wrap sm:gap-3";
+const heroActions = "mt-5 grid grid-cols-2 gap-2 sm:mt-6 sm:flex sm:flex-wrap sm:gap-3";
 
 /**
  * One hero slide, sized to the screen under the header so text and picture show without scrolling.
@@ -242,11 +242,11 @@ function HeroChip({ children }: { children: ReactNode }) {
 
 function HeroBullets({ items, numbered }: { items: string[]; numbered?: boolean }) {
   return (
-    <ul className={`mt-6 hidden max-w-xl gap-x-6 gap-y-2.5 text-sm text-white/85 sm:grid ${numbered ? "" : "sm:grid-cols-2"}`}>
+    <ul className={`mt-5 hidden max-w-xl gap-x-6 gap-y-2 text-sm text-white/85 sm:grid ${numbered ? "" : "sm:grid-cols-2"}`}>
       {items.map((t, i) => (
         <li key={t} className="flex items-start gap-2.5">
-          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-white/15 text-xs font-bold">{numbered ? i + 1 : "✓"}</span>
-          <span className="pt-0.5">{t}</span>
+          <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-white/15 text-[11px] font-bold">{numbered ? i + 1 : "✓"}</span>
+          <span>{t}</span>
         </li>
       ))}
     </ul>
