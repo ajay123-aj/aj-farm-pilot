@@ -153,7 +153,8 @@ void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
   LOG("MAIN", "%s (model %s) v%s starting... board ID '%s'", DEVICE_NAME, BOARD_MODEL, FIRMWARE_VERSION, BOARD_ID);
-  LOG("MAIN", "Outputs: %s", RELAY_ATTACHED ? "RELAY boards (pin LOW = ON)" : "LED test, no relays (pin HIGH = ON) - set RELAY_ATTACHED true for relays");
+  LOG("MAIN", "Light outputs: %s", RELAY_ATTACHED_LIGHT ? "RELAY board (pin LOW = ON)" : "LED test, no relays (pin HIGH = ON) - set RELAY_ATTACHED_LIGHT true for relays");
+  LOG("MAIN", "Pump outputs: %s", RELAY_ATTACHED_PUMP ? "RELAY board (pin LOW = ON)" : "LED test, no relays (pin HIGH = ON) - set RELAY_ATTACHED_PUMP true for relays");
 
   TimeService::setZone();  // before channels.begin(): saved date/time rules need the time zone
 

@@ -40,7 +40,7 @@ def config_pins():
 
 def config_snippet():
     """The pin-related #define lines, as they are in Config.h."""
-    keep = ("CHANNEL_COUNT", "CHANNEL_PINS", "CHANNEL_KINDS", "RELAY_ATTACHED", "RELAY_ACTIVE_LOW", "PIN_")
+    keep = ("CHANNEL_COUNT", "CHANNEL_PINS", "CHANNEL_KINDS", "RELAY_ATTACHED", "PIN_")
     lines = [ln.rstrip() for ln in CFG.splitlines() if ln.startswith("#define") and ln.split()[1].startswith(keep)]
     return "\n".join(re.sub(r"\s{2,}", "  ", ln) for ln in lines)
 W = A4[0] - 2 * 18 * mm
@@ -246,7 +246,7 @@ def led_diag():
     d.add(Line(340, 18, 45, 18, strokeColor=G["gnd"], strokeWidth=1.6))
     d.add(Line(45, 18, 45, 30, strokeColor=G["gnd"], strokeWidth=1.6))
     d.add(String(190, 8, "GND (common)", textAnchor="middle", fontSize=7.5, fillColor=INK))
-    d.add(String(360, 62, "RELAY_ATTACHED = false", fontName="Courier-Bold", fontSize=8, fillColor=GREEN))
+    d.add(String(360, 62, "RELAY_ATTACHED_* = false", fontName="Courier-Bold", fontSize=8, fillColor=GREEN))
     d.add(String(360, 50, "status ON -> pin HIGH -> LED on", fontSize=7.5, fillColor=INK))
     return d
 
@@ -268,7 +268,7 @@ def relay_diag():
     d.add(String(345, 46, "Light: 230 V phase (L) through COM-NO", fontSize=7.5, fillColor=INK))
     d.add(String(345, 34, "Drip: COM-NO drives 40 A auto relay coil", fontSize=7.5, fillColor=INK))
     d.add(String(345, 22, "Fill: COM-NO drives 230 V contactor coil", fontSize=7.5, fillColor=INK))
-    d.add(String(345, 72, "RELAY_ATTACHED = true", fontName="Courier-Bold", fontSize=8, fillColor=colors.HexColor("#c2392f")))
+    d.add(String(345, 72, "RELAY_ATTACHED_* = true", fontName="Courier-Bold", fontSize=8, fillColor=colors.HexColor("#c2392f")))
     d.add(String(345, 60, "status ON -> pin LOW -> relay clicks ON", fontSize=7.5, fillColor=INK))
     return d
 
@@ -368,9 +368,11 @@ story += [
     Paragraph("When the Electrobot relay modules are connected:", P),
     relay_diag(),
     Spacer(1, 6),
-    note("<b>Change <font face='Courier'>RELAY_ATTACHED</font> before connecting relays.</b> The Electrobot relay board switches ON "
-         "when its input is LOW. Leaving it on <font face='Courier'>false</font> with relays connected runs everything backwards: "
-         "lights and pumps ON when the dashboard shows OFF. Set it to <font face='Courier'>true</font> and upload again.",
+    note("<b>Change <font face='Courier'>RELAY_ATTACHED_LIGHT</font> and <font face='Courier'>RELAY_ATTACHED_PUMP</font> before connecting relays.</b> "
+         "Set <font face='Courier'>RELAY_ATTACHED_LIGHT</font> for the light relay module (outputs 1-4) and <font face='Courier'>RELAY_ATTACHED_PUMP</font> "
+         "for the pump relay module (outputs 5-8). The Electrobot relay board switches ON when its input is LOW. Leaving one on "
+         "<font face='Courier'>false</font> with its relays connected runs those outputs backwards: ON when the dashboard shows OFF. "
+         "Set it to <font face='Courier'>true</font> and upload again.",
          RED_L, colors.HexColor("#c2392f")),
     Paragraph("4. Config.h - the pin settings", H2),
     Preformatted(config_snippet(), CODE),

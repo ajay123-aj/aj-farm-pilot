@@ -124,11 +124,12 @@
                                     // max run AUTO_FILL_MAX_MIN, auto-by-level start AUTO_FILL_START %
 #define CHANNEL_MAX_RULES      6                // schedule rules per channel (daily, one-time, repeat)
 // ---- Relay or LED on the output pins? (change before uploading) ----
-//   true  = relay boards connected (Electrobot): pin LOW = relay ON
-//   false = testing with plain LEDs on the pins:  pin HIGH = LED ON
+// Set separately for the light outputs (relay module A) and the pump outputs (relay module B):
+//   true  = relay board connected (Electrobot): pin LOW = relay ON
+//   false = testing with plain LEDs on the pins: pin HIGH = LED ON
 // If the dashboard says ON but the relay is OFF (or the other way round), this is set wrong.
-#define RELAY_ATTACHED         false
-#define RELAY_ACTIVE_LOW       RELAY_ATTACHED   // used by the code, follows RELAY_ATTACHED
+#define RELAY_ATTACHED_LIGHT   true           // outputs marked L in CHANNEL_KINDS
+#define RELAY_ATTACHED_PUMP    false            // outputs marked P in CHANNEL_KINDS
 
 // ================== Time (needed for schedules) ==================
 #define TIME_ZONE              "IST-5:30"       // POSIX TZ; India = UTC+5:30
@@ -1233,8 +1234,11 @@ static const char* modeName(ChannelMode m) {
        : m == ChannelMode::Level ? "level" : "moisture";
 }
 
-static inline uint8_t level(bool on) {
-  return (on ^ RELAY_ACTIVE_LOW) ? HIGH : LOW;
+// Pin level for ON/OFF. Follows the relay module wired to the output (its factory kind, Config.h):
+// a relay board switches ON at LOW, a test LED at HIGH.
+static inline uint8_t level(uint8_t id, bool on) {
+  bool activeLow = kindOf(id) == ChannelKind::Pump ? RELAY_ATTACHED_PUMP : RELAY_ATTACHED_LIGHT;
+  return (on ^ activeLow) ? HIGH : LOW;
 }
 
 // Lights and pumps are numbered separately: "Light 1".."Light 4", "Pump 1".."Pump 4"
@@ -1304,8 +1308,10 @@ void ChannelService::begin() {
     c.kind = kindOf(c.id);
     c.name = defaultName(c.id);
     if (c.kind == ChannelKind::Pump) factoryPump(c);
-    digitalWrite(c.pin, level(false));   // set the OFF level first so the relay does not click at boot
+    // ESP32 core 3.x ignores digitalWrite() before pinMode(), and pinMode(OUTPUT) drives the pin LOW,
+    // which is ON for a relay board. Write the OFF level right after, before the relay can react.
     pinMode(c.pin, OUTPUT);
+    digitalWrite(c.pin, level(c.id, false));
     load(c);
     if (c.mode == ChannelMode::Level && c.sensor != WaterSensor::Tank) c.mode = ChannelMode::Manual;
     if (c.mode == ChannelMode::Moisture && !c.soil) c.mode = ChannelMode::Manual;
@@ -1350,8 +1356,9 @@ void ChannelService::evaluate(Channel& c, bool clockOk, time_t now) {
   bool on = c.want && !block.length();
   if (on != c.on) {
     write(c, on, block.length() ? block.c_str() : modeName(c.mode));   // write() notifies
-  } else if (notify && _onChange) {
-    _onChange(c);
+  } else {
+    digitalWrite(c.pin, level(c.id, c.on));   // keep the pin matching the shown state (self-heals any mismatch)
+    if (notify && _onChange) _onChange(c);
   }
 }
 
@@ -1396,7 +1403,7 @@ void ChannelService::write(Channel& c, bool on, const char* why) {
   bool changed = c.on != on;
   if (on && !c.on) c.onSince = millis();
   c.on = on;
-  digitalWrite(c.pin, level(on));
+  digitalWrite(c.pin, level(c.id, on));
   if (changed) {
     LOG("CH", "Ch %u (GPIO %u) -> %s (%s)", c.id, c.pin, on ? "ON" : "OFF", why);
     if (_onChange) _onChange(c);
@@ -2746,7 +2753,8 @@ void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
   LOG("MAIN", "%s (model %s) v%s starting... board ID '%s'", DEVICE_NAME, BOARD_MODEL, FIRMWARE_VERSION, BOARD_ID);
-  LOG("MAIN", "Outputs: %s", RELAY_ATTACHED ? "RELAY boards (pin LOW = ON)" : "LED test, no relays (pin HIGH = ON) - set RELAY_ATTACHED true for relays");
+  LOG("MAIN", "Light outputs: %s", RELAY_ATTACHED_LIGHT ? "RELAY board (pin LOW = ON)" : "LED test, no relays (pin HIGH = ON) - set RELAY_ATTACHED_LIGHT true for relays");
+  LOG("MAIN", "Pump outputs: %s", RELAY_ATTACHED_PUMP ? "RELAY board (pin LOW = ON)" : "LED test, no relays (pin HIGH = ON) - set RELAY_ATTACHED_PUMP true for relays");
 
   TimeService::setZone();  // before channels.begin(): saved date/time rules need the time zone
 

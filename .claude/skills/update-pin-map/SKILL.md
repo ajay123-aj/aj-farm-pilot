@@ -45,4 +45,4 @@ Also re-run after a firmware version bump so the footer stays right.
 - Analog sensors only on ADC1 (32-39): ADC2 does not read while WiFi is on.
 - 34, 35, 36, 39 are input-only.
 - Free right now: 13, 14, 21, 22 (21/22 = I2C). All ADC1 inputs (32-39) are used.
-- Relay outputs follow `RELAY_ACTIVE_LOW` (false = LED testing, true = Electrobot relay boards).
+- Relay outputs follow `RELAY_ATTACHED_LIGHT` (light outputs) and `RELAY_ATTACHED_PUMP` (pump outputs): false = LED testing, true = Electrobot relay boards.

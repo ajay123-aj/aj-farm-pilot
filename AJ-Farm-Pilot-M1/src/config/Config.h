@@ -79,11 +79,12 @@
                                     // max run AUTO_FILL_MAX_MIN, auto-by-level start AUTO_FILL_START %
 #define CHANNEL_MAX_RULES      6                // schedule rules per channel (daily, one-time, repeat)
 // ---- Relay or LED on the output pins? (change before uploading) ----
-//   true  = relay boards connected (Electrobot): pin LOW = relay ON
-//   false = testing with plain LEDs on the pins:  pin HIGH = LED ON
+// Set separately for the light outputs (relay module A) and the pump outputs (relay module B):
+//   true  = relay board connected (Electrobot): pin LOW = relay ON
+//   false = testing with plain LEDs on the pins: pin HIGH = LED ON
 // If the dashboard says ON but the relay is OFF (or the other way round), this is set wrong.
-#define RELAY_ATTACHED         false
-#define RELAY_ACTIVE_LOW       RELAY_ATTACHED   // used by the code, follows RELAY_ATTACHED
+#define RELAY_ATTACHED_LIGHT   true           // outputs marked L in CHANNEL_KINDS
+#define RELAY_ATTACHED_PUMP    false            // outputs marked P in CHANNEL_KINDS
 
 // ================== Time (needed for schedules) ==================
 #define TIME_ZONE              "IST-5:30"       // POSIX TZ; India = UTC+5:30
